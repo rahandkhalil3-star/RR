@@ -57,17 +57,32 @@ import com.example.ui.theme.HalabjaQuestTheme
 import com.example.ui.viewmodel.TouristTab
 import com.example.ui.viewmodel.TouristViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ensureFirebaseInitialized()
         enableEdgeToEdge()
         setContent {
             HalabjaQuestTheme {
                 HalabjaAppRoot()
             }
+        }
+    }
+
+    private fun ensureFirebaseInitialized() {
+        if (FirebaseApp.getApps(this).isEmpty()) {
+            val options = FirebaseOptions.Builder()
+                .setApiKey(getString(R.string.fallback_firebase_api_key))
+                .setApplicationId(getString(R.string.fallback_firebase_app_id))
+                .setProjectId(getString(R.string.fallback_firebase_project_id))
+                .setStorageBucket(getString(R.string.fallback_firebase_storage_bucket))
+                .build()
+            FirebaseApp.initializeApp(this, options)
         }
     }
 }

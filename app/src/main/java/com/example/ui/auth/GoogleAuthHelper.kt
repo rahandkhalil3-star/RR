@@ -1,7 +1,9 @@
 package com.example.ui.auth
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -35,8 +37,24 @@ internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     awaitClose { removeAuthStateListener(listener) }
 }
 
+@SuppressLint("DiscouragedApi")
 private fun resolveWebClientId(context: Context): String {
-    return context.getString(R.string.default_web_client_id)
+    val generatedId = context.resources.getIdentifier(
+        "default_web_client_id",
+        "string",
+        context.packageName
+    )
+    if (generatedId != 0) {
+        val value = context.getString(generatedId).trim()
+        if (value.isNotEmpty()) return value
+    }
+    return context.getString(R.string.fallback_default_web_client_id)
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 fun attemptAutoSignIn(
@@ -98,7 +116,7 @@ fun onGoogleSignInClicked(
     val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
     scope.launch {
         try {
-            val activity = context as? Activity
+            val activity = context.findActivity()
                 ?: throw IllegalStateException("Context must be an Activity for Google Sign-In")
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
