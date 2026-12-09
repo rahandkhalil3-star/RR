@@ -117,6 +117,22 @@ enum TouristCategory: String, CaseIterable, Identifiable {
     }
 }
 
+enum MapGuideLanguage: String, CaseIterable, Identifiable {
+    case kurdish = "ckb"
+    case english = "en"
+    case arabic = "ar"
+
+    var id: String { rawValue }
+
+    var nativeLabel: String {
+        switch self {
+        case .kurdish: return "کوردی"
+        case .english: return "English"
+        case .arabic: return "العربية"
+        }
+    }
+}
+
 struct TouristPlace: Identifiable, Hashable {
     let id: String
     var nameKu: String
@@ -135,6 +151,7 @@ struct TouristPlace: Identifiable, Hashable {
     var bannerName: String
     var customImageBase64: String? = nil
     var customImageUrl: String? = nil
+    var galleryUrls: [String] = []
     var published: Bool = true
     var sortOrder: Int = 100
 
@@ -154,7 +171,8 @@ struct TouristPlace: Identifiable, Hashable {
         lhs.published == rhs.published &&
         lhs.bannerName == rhs.bannerName &&
         lhs.customImageBase64 == rhs.customImageBase64 &&
-        lhs.customImageUrl == rhs.customImageUrl
+        lhs.customImageUrl == rhs.customImageUrl &&
+        lhs.galleryUrls == rhs.galleryUrls
     }
 }
 

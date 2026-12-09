@@ -27,6 +27,15 @@ enum class TouristCategory(val labelKu: String) {
     MOSQUE_CULTURE("مزگەوت و خانەقا")
 }
 
+enum class MapGuideLanguage(
+    val code: String,
+    val nativeLabel: String
+) {
+    KURDISH("ckb", "کوردی"),
+    ENGLISH("en", "English"),
+    ARABIC("ar", "العربية")
+}
+
 data class TouristPlace(
     val id: String,
     val nameKu: String,
@@ -44,7 +53,8 @@ data class TouristPlace(
     val visitorTipsKu: String,
     @DrawableRes val bannerRes: Int = R.drawable.img_hawraman_ahmadawa,
     val customImageBase64: String? = null,
-    val customImageUrl: String? = null
+    val customImageUrl: String? = null,
+    val galleryUrls: List<String> = emptyList()
 )
 
 data class PlaceUserState(

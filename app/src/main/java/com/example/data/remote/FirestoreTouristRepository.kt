@@ -172,7 +172,7 @@ class FirestoreTouristRepository(
                 .whereEqualTo("published", true)
                 .snapshots()
                 .map { snapshot ->
-                    val remotePlaces = snapshot.documents
+                    val remoteEnriched = snapshot.documents
                         .mapNotNull { doc ->
                             doc.toObject(
                                 FirestoreTouristPlace::class.java,
@@ -180,9 +180,15 @@ class FirestoreTouristRepository(
                             )
                         }
                         .sortedBy { it.sortOrder }
-                        .map { it.toDomain() }
+                        .map { HalabjaTouristCatalog.enrichWithBundledGallery(it.toDomain()) }
 
-                    remotePlaces.ifEmpty { HalabjaTouristCatalog.allPlaces }
+                    if (remoteEnriched.isEmpty()) {
+                        HalabjaTouristCatalog.allPlaces
+                    } else {
+                        val existingIds = remoteEnriched.map { it.id }.toSet()
+                        val newDefaults = HalabjaTouristCatalog.allPlaces.filter { it.id !in existingIds }
+                        remoteEnriched + newDefaults
+                    }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }

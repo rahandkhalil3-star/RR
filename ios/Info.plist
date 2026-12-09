@@ -34,6 +34,10 @@
 	<string>1070302002979-qa7c3oiubnkss0j6ujdejm5bno1qe56t.apps.googleusercontent.com</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>بۆ پیشاندانی شوێنەکەت لەسەر نەخشەی هەڵەبجە و ڕێنمایی ڕێگا</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>بۆ قسەکردن لەگەڵ ڕێبەری AI و دیاریکردنی شوێنی گەشت بە دەنگ</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>بۆ تێگەیشتن لە ناوی شوێنە گەشتیارییەکانی هەڵەبجە بە زمانی کوردی، ئینگلیزی و عەرەبی</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

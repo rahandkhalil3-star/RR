@@ -405,7 +405,7 @@ class TouristViewModel(
                     _adminStatus.value = if (count > 0) {
                         "$count شوێنی بنەڕەتی نێردرا بۆ فایەربەیس"
                     } else {
-                        "هەموو ٢٤ شوێنەکە پێشتر لە فایەربەیسدا هەن"
+                        "هەموو ٣١ شوێنەکە پێشتر لە فایەربەیسدا هەن"
                     }
                 },
                 onFailure = { err ->

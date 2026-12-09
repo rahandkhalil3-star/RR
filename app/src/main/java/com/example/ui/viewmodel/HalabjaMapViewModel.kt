@@ -7,6 +7,7 @@ import com.example.data.remote.AiMapMessage
 import com.example.data.remote.HalabjaAiGuideRepository
 import com.example.data.remote.HalabjaRouteResult
 import com.example.data.remote.HalabjaRouteService
+import com.example.model.MapGuideLanguage
 import com.example.model.TouristPlace
 import com.example.model.TouristRegion
 import com.example.util.KurdishVoiceSpeaker
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Locale
 import java.util.UUID
 
 data class HalabjaMapUiState(
@@ -24,6 +26,7 @@ data class HalabjaMapUiState(
     val regionFilter: TouristRegion? = null,
     val searchQuery: String = "",
     val isTerrainMap: Boolean = false,
+    val selectedLanguage: MapGuideLanguage = MapGuideLanguage.KURDISH,
     val userLat: Double? = null,
     val userLng: Double? = null,
     val hasLocationPermission: Boolean = false,
@@ -31,6 +34,9 @@ data class HalabjaMapUiState(
     val isRouteLoading: Boolean = false,
     val currentStepIndex: Int = 0,
     val isVoiceNavigationActive: Boolean = false,
+    val isRecordingVoiceCommand: Boolean = false,
+    val isProcessingVoiceCommand: Boolean = false,
+    val lastSpokenTranscript: String? = null,
     val isAiNarrationLoading: Boolean = false,
     val aiNarrationText: String? = null,
     val aiErrorMessage: String? = null,
@@ -39,10 +45,19 @@ data class HalabjaMapUiState(
         AiMapMessage(
             id = "welcome",
             isUser = false,
-            text = "سڵاو! من ڕێبەری زیرەکی نەخشەی هەڵەبجەم. پرسیارم لێ بکە دەربارەی نزیکترین شوێن، پلانی گەشت بۆ هەورامان و ئەحمەدئاوا، یان ڕێگای هەر شوێنێک!"
+            text = welcomeMessageFor(MapGuideLanguage.KURDISH)
         )
     )
 )
+
+private fun welcomeMessageFor(language: MapGuideLanguage): String = when (language) {
+    MapGuideLanguage.KURDISH ->
+        "سڵاو! من ڕێبەری زیرەکی نەخشەی هەڵەبجەم. دەتوانیت بنووسیت یان بە دەنگ پێم بڵێیت «ئەچم بۆ ئەحمەدئاوا» یان «بمبە بۆ نەوڕۆڵی» تا خۆم شوێنەکە دیاری بکەم و هێڵی ڕێگاکەت بۆ بکێشم!"
+    MapGuideLanguage.ENGLISH ->
+        "Hello! I am the Halabja Smart Map AI Guide. Type or tap the microphone and say where you want to go (e.g. \"Take me to Ahmad Awa\" or \"Tawela\") and I will draw the road route and guide you!"
+    MapGuideLanguage.ARABIC ->
+        "مرحباً! أنا المرشد الذكي لخريطة حلبجة. يمكنك الكتابة أو التحدث عبر الميكروفون وقول «أريد الذهاب إلى أحمد آوا» أو «سيروان» لأحدد لك المكان وأرسم مسار الطريق!"
+}
 
 class HalabjaMapViewModel(
     private val aiRepository: HalabjaAiGuideRepository = HalabjaAiGuideRepository()
@@ -54,6 +69,7 @@ class HalabjaMapViewModel(
     private var routeJob: Job? = null
     private var aiChatJob: Job? = null
     private var aiNarrationJob: Job? = null
+    private var voiceCommandJob: Job? = null
 
     fun setLocationPermission(granted: Boolean) {
         _uiState.update { it.copy(hasLocationPermission = granted) }
@@ -73,6 +89,36 @@ class HalabjaMapViewModel(
 
     fun toggleMapStyle() {
         _uiState.update { it.copy(isTerrainMap = !it.isTerrainMap) }
+    }
+
+    fun setLanguage(language: MapGuideLanguage, voiceSpeaker: KurdishVoiceSpeaker? = null) {
+        if (_uiState.value.selectedLanguage == language) return
+        voiceSpeaker?.stop()
+        _uiState.update { current ->
+            val updatedMessages = if (current.aiMessages.size == 1 && current.aiMessages.first().id == "welcome") {
+                listOf(AiMapMessage(id = "welcome", isUser = false, text = welcomeMessageFor(language)))
+            } else {
+                current.aiMessages
+            }
+            current.copy(
+                selectedLanguage = language,
+                aiNarrationText = null,
+                aiErrorMessage = null,
+                aiMessages = updatedMessages
+            )
+        }
+        _uiState.value.selectedPlace?.let { selected ->
+            fetchRouteTo(selected, autoSpeakFirstStep = false, voiceSpeaker = voiceSpeaker)
+        }
+    }
+
+    fun setRecordingVoiceCommand(recording: Boolean) {
+        _uiState.update {
+            it.copy(
+                isRecordingVoiceCommand = recording,
+                aiErrorMessage = if (recording) null else it.aiErrorMessage
+            )
+        }
     }
 
     fun selectPlace(
@@ -103,7 +149,8 @@ class HalabjaMapViewModel(
                 isRouteLoading = false,
                 currentStepIndex = 0,
                 isVoiceNavigationActive = false,
-                aiNarrationText = null
+                aiNarrationText = null,
+                lastSpokenTranscript = null
             )
         }
     }
@@ -114,6 +161,7 @@ class HalabjaMapViewModel(
         voiceSpeaker: KurdishVoiceSpeaker? = null
     ) {
         routeJob?.cancel()
+        val lang = _uiState.value.selectedLanguage
         routeJob = viewModelScope.launch {
             _uiState.update { it.copy(isRouteLoading = true, selectedPlace = place) }
             val startLat = _uiState.value.userLat ?: HALABJA_CENTER_LAT
@@ -123,7 +171,8 @@ class HalabjaMapViewModel(
                 startLng = startLng,
                 endLat = place.latitude,
                 endLng = place.longitude,
-                destinationNameKu = place.nameKu
+                destinationName = place.nameKu,
+                language = lang
             )
             _uiState.update {
                 it.copy(
@@ -135,11 +184,17 @@ class HalabjaMapViewModel(
             }
             if (autoSpeakFirstStep && voiceSpeaker != null) {
                 val mins = route.durationMinutes
-                val kmStr = String.format(java.util.Locale.US, "%.1f", route.distanceKm)
+                val kmStr = String.format(Locale.US, "%.1f", route.distanceKm)
                 val firstStep = route.steps.firstOrNull()?.instructionKu.orEmpty()
-                voiceSpeaker.speak(
-                    "ڕێنمایی بەرەو ${place.nameKu} دەستی پێ کرد. دووری $kmStr کیلۆمەترە و نزیکەی $mins خولەک دەخایەنێت. $firstStep"
-                )
+                val intro = when (lang) {
+                    MapGuideLanguage.KURDISH ->
+                        "ڕێنمایی بەرەو ${place.nameKu} دەستی پێ کرد. دووری $kmStr کیلۆمەترە و نزیکەی $mins خولەک دەخایەنێت. $firstStep"
+                    MapGuideLanguage.ENGLISH ->
+                        "Starting route to ${place.nameKu}. Distance is $kmStr km, about $mins minutes. $firstStep"
+                    MapGuideLanguage.ARABIC ->
+                        "بدء التوجيه إلى ${place.nameKu}. المسافة $kmStr كم، حوالي $mins دقيقة. $firstStep"
+                }
+                voiceSpeaker.speak(intro, language = lang)
             }
         }
     }
@@ -147,6 +202,7 @@ class HalabjaMapViewModel(
     fun startVoiceRouteGuidance(voiceSpeaker: KurdishVoiceSpeaker) {
         val state = _uiState.value
         val place = state.selectedPlace ?: return
+        val lang = state.selectedLanguage
         val route = state.activeRoute
         if (route == null) {
             fetchRouteTo(place, autoSpeakFirstStep = true, voiceSpeaker = voiceSpeaker)
@@ -154,31 +210,45 @@ class HalabjaMapViewModel(
         }
         _uiState.update { it.copy(isVoiceNavigationActive = true) }
         val step = route.steps.getOrNull(state.currentStepIndex)
-        val kmStr = String.format(java.util.Locale.US, "%.1f", route.distanceKm)
+        val kmStr = String.format(Locale.US, "%.1f", route.distanceKm)
         val text = if (state.currentStepIndex == 0 && step != null) {
-            "ڕێنمایی بەرەو ${place.nameKu}، دووری $kmStr کیلۆمەتر و نزیکەی ${route.durationMinutes} خولەک. ${step.instructionKu}"
+            when (lang) {
+                MapGuideLanguage.KURDISH ->
+                    "ڕێنمایی بەرەو ${place.nameKu}، دووری $kmStr کیلۆمەتر و نزیکەی ${route.durationMinutes} خولەک. ${step.instructionKu}"
+                MapGuideLanguage.ENGLISH ->
+                    "Route to ${place.nameKu}, $kmStr km and about ${route.durationMinutes} minutes. ${step.instructionKu}"
+                MapGuideLanguage.ARABIC ->
+                    "التوجيه نحو ${place.nameKu}، المسافة $kmStr كم وحوالي ${route.durationMinutes} دقيقة. ${step.instructionKu}"
+            }
         } else {
-            step?.instructionKu ?: "ڕێنمایی بەرەو ${place.nameKu}"
+            step?.instructionKu ?: place.nameKu
         }
-        voiceSpeaker.speak(text)
+        voiceSpeaker.speak(text, language = lang)
     }
 
     fun stepForward(voiceSpeaker: KurdishVoiceSpeaker) {
-        val route = _uiState.value.activeRoute ?: return
-        val nextIdx = (_uiState.value.currentStepIndex + 1).coerceAtMost(route.steps.lastIndex)
+        val state = _uiState.value
+        val route = state.activeRoute ?: return
+        val nextIdx = (state.currentStepIndex + 1).coerceAtMost(route.steps.lastIndex)
         _uiState.update { it.copy(currentStepIndex = nextIdx, isVoiceNavigationActive = true) }
-        route.steps.getOrNull(nextIdx)?.let { voiceSpeaker.speak(it.instructionKu) }
+        route.steps.getOrNull(nextIdx)?.let {
+            voiceSpeaker.speak(it.instructionKu, language = state.selectedLanguage)
+        }
     }
 
     fun stepBackward(voiceSpeaker: KurdishVoiceSpeaker) {
-        val route = _uiState.value.activeRoute ?: return
-        val prevIdx = (_uiState.value.currentStepIndex - 1).coerceAtLeast(0)
+        val state = _uiState.value
+        val route = state.activeRoute ?: return
+        val prevIdx = (state.currentStepIndex - 1).coerceAtLeast(0)
         _uiState.update { it.copy(currentStepIndex = prevIdx, isVoiceNavigationActive = true) }
-        route.steps.getOrNull(prevIdx)?.let { voiceSpeaker.speak(it.instructionKu) }
+        route.steps.getOrNull(prevIdx)?.let {
+            voiceSpeaker.speak(it.instructionKu, language = state.selectedLanguage)
+        }
     }
 
     fun speakAiBriefingForPlace(place: TouristPlace, voiceSpeaker: KurdishVoiceSpeaker) {
         aiNarrationJob?.cancel()
+        val lang = _uiState.value.selectedLanguage
         aiNarrationJob = viewModelScope.launch {
             _uiState.update { it.copy(isAiNarrationLoading = true, aiErrorMessage = null) }
             val state = _uiState.value
@@ -190,9 +260,10 @@ class HalabjaMapViewModel(
             }
             val result = aiRepository.generatePlaceVoiceNarration(
                 place = place,
+                language = lang,
                 distanceKm = distKm,
                 durationMinutes = route?.durationMinutes,
-                firstRouteStepKu = route?.steps?.firstOrNull()?.instructionKu
+                firstRouteStep = route?.steps?.firstOrNull()?.instructionKu
             )
             result.fold(
                 onSuccess = { narration ->
@@ -203,13 +274,110 @@ class HalabjaMapViewModel(
                             aiErrorMessage = null
                         )
                     }
-                    voiceSpeaker.speak(narration)
+                    voiceSpeaker.speak(narration, language = lang)
                 },
                 onFailure = { err ->
                     _uiState.update {
                         it.copy(
                             isAiNarrationLoading = false,
-                            aiErrorMessage = err.localizedMessage ?: "نەتوانرا ڕێنمایی AI دروست بکرێت."
+                            aiErrorMessage = err.localizedMessage ?: localizedAiError(lang)
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun processSpokenAudioCommand(
+        audioBytes: ByteArray?,
+        allPlaces: List<TouristPlace>,
+        voiceSpeaker: KurdishVoiceSpeaker,
+        onNoSinglePlaceMatched: () -> Unit = {}
+    ) {
+        val lang = _uiState.value.selectedLanguage
+        _uiState.update { it.copy(isRecordingVoiceCommand = false) }
+        if (audioBytes == null || audioBytes.size < 256) {
+            _uiState.update {
+                it.copy(
+                    aiErrorMessage = when (lang) {
+                        MapGuideLanguage.KURDISH -> "دەنگ تۆمار نەکرا؛ تکایە دوگمەی مایکرۆفۆن بگرە و ناوی شوێنێک بڵێ."
+                        MapGuideLanguage.ENGLISH -> "No voice detected. Tap the mic and say a destination."
+                        MapGuideLanguage.ARABIC -> "لم يتم تسجيل الصوت. اضغط على الميكروفون وقل اسم الوجهة."
+                    }
+                )
+            }
+            return
+        }
+
+        voiceCommandJob?.cancel()
+        voiceCommandJob = viewModelScope.launch {
+            _uiState.update { it.copy(isProcessingVoiceCommand = true, aiErrorMessage = null) }
+            val snapshot = _uiState.value
+            val result = aiRepository.interpretVoiceDestination(
+                audioBytes = audioBytes,
+                language = lang,
+                places = allPlaces,
+                userLat = snapshot.userLat,
+                userLng = snapshot.userLng
+            )
+            result.fold(
+                onSuccess = { parsed ->
+                    val matched = parsed.matchedPlaceId?.let { id ->
+                        allPlaces.firstOrNull { it.id == id }
+                    }
+                    if (matched != null) {
+                        _uiState.update {
+                            it.copy(
+                                isProcessingVoiceCommand = false,
+                                lastSpokenTranscript = parsed.transcript.ifBlank { matched.nameKu },
+                                aiNarrationText = parsed.reply.ifBlank { null },
+                                aiMessages = it.aiMessages + listOfNotNull(
+                                    parsed.transcript.takeIf { t -> t.isNotBlank() }?.let { t ->
+                                        AiMapMessage(UUID.randomUUID().toString(), isUser = true, text = t)
+                                    },
+                                    AiMapMessage(
+                                        id = UUID.randomUUID().toString(),
+                                        isUser = false,
+                                        text = parsed.reply.ifBlank { matched.nameKu },
+                                        recommendedPlaceIds = listOf(matched.id)
+                                    )
+                                )
+                            )
+                        }
+                        selectPlace(
+                            place = matched,
+                            buildRouteImmediately = true,
+                            autoSpeakStep = true,
+                            voiceSpeaker = voiceSpeaker
+                        )
+                    } else {
+                        val userLine = parsed.transcript.ifBlank {
+                            when (lang) {
+                                MapGuideLanguage.KURDISH -> "داواکاریی دەنگی"
+                                MapGuideLanguage.ENGLISH -> "Voice request"
+                                MapGuideLanguage.ARABIC -> "طلب صوتي"
+                            }
+                        }
+                        val replyLine = parsed.reply.ifBlank { localizedNoMatchFallback(lang) }
+                        _uiState.update {
+                            it.copy(
+                                isProcessingVoiceCommand = false,
+                                lastSpokenTranscript = parsed.transcript,
+                                aiMessages = it.aiMessages + listOf(
+                                    AiMapMessage(UUID.randomUUID().toString(), isUser = true, text = userLine),
+                                    AiMapMessage(UUID.randomUUID().toString(), isUser = false, text = replyLine)
+                                )
+                            )
+                        }
+                        voiceSpeaker.speak(replyLine, language = lang)
+                        onNoSinglePlaceMatched()
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isProcessingVoiceCommand = false,
+                            aiErrorMessage = err.localizedMessage ?: localizedAiError(lang)
                         )
                     }
                 }
@@ -227,6 +395,7 @@ class HalabjaMapViewModel(
         if (clean.isEmpty()) return
 
         aiChatJob?.cancel()
+        val lang = _uiState.value.selectedLanguage
         val userMsg = AiMapMessage(
             id = UUID.randomUUID().toString(),
             isUser = true,
@@ -252,6 +421,7 @@ class HalabjaMapViewModel(
                 val snapshot = _uiState.value
                 aiRepository.streamMapAssistantReply(
                     userPrompt = clean,
+                    language = lang,
                     places = allPlaces,
                     selectedPlace = snapshot.selectedPlace,
                     userLat = snapshot.userLat,
@@ -296,7 +466,7 @@ class HalabjaMapViewModel(
                                 )
                             }
                             if (speakReplyAloud) {
-                                voiceSpeaker.speak(state.text)
+                                voiceSpeaker.speak(state.text, language = lang)
                             }
                         }
                         is AiGuideUiState.Error -> {
@@ -320,8 +490,21 @@ class HalabjaMapViewModel(
         _uiState.update { it.copy(aiErrorMessage = null) }
     }
 
+    private fun localizedAiError(lang: MapGuideLanguage): String = when (lang) {
+        MapGuideLanguage.KURDISH -> "نەتوانرا پەیوەندی بە AI بکرێت."
+        MapGuideLanguage.ENGLISH -> "Could not connect to AI assistant."
+        MapGuideLanguage.ARABIC -> "تعذر الاتصال بالمساعد الذكي."
+    }
+
+    private fun localizedNoMatchFallback(lang: MapGuideLanguage): String = when (lang) {
+        MapGuideLanguage.KURDISH -> "نەمتوانی شوێنێکی دیاریکراو بدۆزمەوە؛ تکایە ناوی شوێنێک وەک ئەحمەدئاوا، تەوێڵە یان نەوڕۆڵی بڵێ."
+        MapGuideLanguage.ENGLISH -> "I couldn't match a specific destination. Try saying a place like Ahmad Awa, Tawela, or Nawroli."
+        MapGuideLanguage.ARABIC -> "لم أتمكن من تحديد وجهة معينة. جرّب قول مكان مثل أحمد آوا أو تويلة أو نورولي."
+    }
+
     companion object {
         const val HALABJA_CENTER_LAT = 35.1785
         const val HALABJA_CENTER_LNG = 45.9868
     }
 }
+

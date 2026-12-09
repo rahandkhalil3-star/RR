@@ -233,7 +233,7 @@ fun InAppAdminTabScreen(
                         ) {
                             Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("هاوردەکردنی ٢٤ شوێنە بنەڕەتییەکە")
+                            Text("هاوردەکردنی ٣١ شوێنە بنەڕەتییەکە")
                         }
                     }
                 }

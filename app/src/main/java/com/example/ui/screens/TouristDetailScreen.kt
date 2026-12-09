@@ -6,9 +6,12 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,10 +22,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Category
@@ -95,6 +104,18 @@ fun TouristDetailScreen(
         mutableStateOf(userState?.personalNote ?: "")
     }
 
+    val photoUrls = remember(place.id, place.customImageUrl, place.galleryUrls) {
+        buildList {
+            place.customImageUrl?.trim()?.takeIf { it.startsWith("https://") }?.let { add(it) }
+            place.galleryUrls.forEach { url ->
+                if (url.startsWith("https://") && url !in this) add(url)
+            }
+        }
+    }
+    val pageCount = maxOf(1, photoUrls.size)
+    val pagerState = rememberPagerState(pageCount = { pageCount })
+    val coroutineScope = rememberCoroutineScope()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -102,20 +123,26 @@ fun TouristDetailScreen(
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
     ) {
-        // Full-bleed Header Image
+        // Full-bleed Swipeable Header Gallery
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(260.dp)
+                .height(275.dp)
         ) {
-            PlaceBannerImage(
-                bannerRes = place.bannerRes,
-                customImageBase64 = place.customImageBase64,
-                customImageUrl = place.customImageUrl,
-                contentDescription = place.nameKu,
-                contentScale = ContentScale.Crop,
+            HorizontalPager(
+                state = pagerState,
                 modifier = Modifier.matchParentSize()
-            )
+            ) { page ->
+                val urlForPage = photoUrls.getOrNull(page)
+                PlaceBannerImage(
+                    bannerRes = place.bannerRes,
+                    customImageBase64 = if (page == 0) place.customImageBase64 else null,
+                    customImageUrl = urlForPage,
+                    contentDescription = "${place.nameKu} - وێنەی ${page + 1}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -123,6 +150,7 @@ fun TouristDetailScreen(
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Black.copy(alpha = 0.35f),
+                                Color.Black.copy(alpha = 0.15f),
                                 Color.Black.copy(alpha = 0.85f)
                             )
                         )
@@ -152,19 +180,38 @@ fun TouristDetailScreen(
                     )
                 }
 
-                IconButton(
-                    onClick = onToggleFavorite,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .testTag("detail_favorite_button")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "دڵخواز",
-                        tint = if (isFavorite) PomegranateCrimson else Color.White
-                    )
+                    if (pageCount > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.Black.copy(alpha = 0.5f)
+                        ) {
+                            Text(
+                                text = "${pagerState.currentPage + 1} / $pageCount وێنە",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onToggleFavorite,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .testTag("detail_favorite_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = "دڵخواز",
+                            tint = if (isFavorite) PomegranateCrimson else Color.White
+                        )
+                    }
                 }
             }
 
@@ -195,6 +242,37 @@ fun TouristDetailScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.9f)
                 )
+            }
+        }
+
+        if (photoUrls.size > 1) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                itemsIndexed(photoUrls) { index, url ->
+                    val isSelected = pagerState.currentPage == index
+                    PlaceBannerImage(
+                        bannerRes = place.bannerRes,
+                        customImageBase64 = null,
+                        customImageUrl = url,
+                        contentDescription = "وێنەی ${index + 1}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(width = 88.dp, height = 60.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) HawramanGold else Color.Transparent,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                coroutineScope.launch {
+                                    pagerState.animateScrollToPage(index)
+                                }
+                            }
+                    )
+                }
             }
         }
 

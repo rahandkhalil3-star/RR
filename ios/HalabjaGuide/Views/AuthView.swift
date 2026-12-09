@@ -154,7 +154,7 @@ struct AuthView: View {
                     Button {
                         store.enterGuestMode()
                     } label: {
-                        Text("چوونەناوەوە وەک میوان (بینینی ٢٤ شوێنەکە)")
+                        Text("چوونەناوەوە وەک میوان (بینینی ٣١ شوێنەکە)")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)

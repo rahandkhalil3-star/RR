@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.util.Log
+import com.example.model.MapGuideLanguage
 import com.example.model.TouristPlace
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -8,6 +9,7 @@ import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
@@ -20,6 +22,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import java.util.Locale
 
 data class AiMapMessage(
@@ -28,6 +31,12 @@ data class AiMapMessage(
     val text: String,
     val recommendedPlaceIds: List<String> = emptyList(),
     val isStreaming: Boolean = false
+)
+
+data class VoiceRouteInterpretation(
+    val transcript: String,
+    val matchedPlaceId: String?,
+    val reply: String
 )
 
 sealed interface AiGuideUiState {
@@ -45,10 +54,10 @@ class HalabjaAiGuideRepository {
             """
             تۆ «ڕێبەری زیرەکی نەخشەی هەڵەبجە»یت لە ناو ئەپی فەرمی «ڕێبەری هەڵەبجە».
             یاسای سەرەکی:
-            ١. تەنها بە کوردی سۆرانیی ڕەوان و گەرم و دۆستانە وەڵام بدەرەوە.
+            ١. بە تەواوی پابەند بە بەو زمانەی لە پرسیارەکەدا دیاری کراوە (کوردی سۆرانی، English، یان العربية).
             ٢. زانیارییەکانت تەنها لەسەر بنەمای لیستی شوێنە گەشتیارییەکانی هەڵەبجە، کۆردینەیت، دووری لە بەکارهێنەر و ڕێگای ئێستا بێت کە لەگەڵ پرسیارەکەدا پێت دەدرێت. هەرگیز ناوی شوێن یان دووری دروستکراو مەنووسە.
-            ٣. وەڵامەکان پوخت و گونجاو بن بۆ خوێندنەوەی دەنگی لە کاتی گەشت و شۆفێریدا (٢ تا ٥ ڕستەی ڕوون، مەگەر بەکارهێنەر پلانی گەشتی درێژتر داوا بکات).
-            ٤. هەر کاتێک پێشنیاری شوێنێک یان چەند شوێنێکی ناو لیستەکە دەکەیت، لە کۆتایی وەڵامەکەدا کۆدە ڕاستەکەی ناو لیستەکە بەم شێوەیە بنووسە بۆ ئەوەی لەسەر نەخشە پیشان بدرێت: [[PLACE:id]] (تەنها IDـی ڕاستەقینەی ناو لیستەکە).
+            ٣. وەڵامەکان پوخت و گونجاو بن بۆ خوێندنەوەی دەنگی لە کاتی گەشت و شۆفێریدا (٢ تا ٥ ڕستەی ڕوون، بەبێ مارکداونی * یان #).
+            ٤. هەر کاتێک پێشنیاری شوێنێک یان چەند شوێنێکی ناو لیستەکە دەکەیت، لە کۆتایی وەڵامەکەدا کۆدە ڕاستەکەی ناو لیستەکە بەم شێوەیە بنووسە بۆ ئەوەی لەسەر نەخشە پیشان بدرێت: [[PLACE:id]].
             """.trimIndent()
         )
     }
@@ -74,6 +83,35 @@ class HalabjaAiGuideRepository {
         createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
     }
 
+    private val voiceRouteSchema = Schema.obj(
+        properties = mapOf(
+            "transcript" to Schema.string(description = "What the traveler said in Kurdish, English, or Arabic"),
+            "matchedPlaceId" to Schema.string(description = "Exact matching place id from the Halabja list, or empty string if none"),
+            "reply" to Schema.string(description = "Short warm spoken reply in the requested language without markdown")
+        )
+    )
+
+    private fun createVoiceRouteModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = voiceRouteSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+
+    private val primaryVoiceRouteModel by lazy {
+        createVoiceRouteModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
+    }
+
+    private val fallbackVoiceRouteModel by lazy {
+        createVoiceRouteModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
+    }
+
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
@@ -88,10 +126,12 @@ class HalabjaAiGuideRepository {
     }
 
     private suspend fun <T> runWithFallback(
+        primary: GenerativeModel = primaryModel,
+        fallback: GenerativeModel = fallbackModel,
         block: suspend (GenerativeModel) -> T
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary Gemini model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
@@ -101,11 +141,18 @@ class HalabjaAiGuideRepository {
             if (!isTransientAiFailure(e)) throw e
             Log.w(TAG, "Primary Gemini model hit transient error; falling back", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+    }
+
+    private fun languageInstruction(language: MapGuideLanguage): String = when (language) {
+        MapGuideLanguage.KURDISH -> "زمانی داواکراو: کوردی سۆرانی (Kurdish Sorani). تەنها بە کوردی سۆرانی وەڵام بدەرەوە."
+        MapGuideLanguage.ENGLISH -> "Required response language: Natural, warm English only. Translate any Halabja place names or tips smoothly into English."
+        MapGuideLanguage.ARABIC -> "اللغة المطلوبة للإجابة: اللغة العربية الفصحى الدافئة والواضحة فقط. اذكر أسماء الأماكن بوضوح بالعربية."
     }
 
     fun streamMapAssistantReply(
         userPrompt: String,
+        language: MapGuideLanguage,
         places: List<TouristPlace>,
         selectedPlace: TouristPlace?,
         userLat: Double?,
@@ -122,7 +169,7 @@ class HalabjaAiGuideRepository {
                 userLng = userLng,
                 routeResult = routeResult
             )
-            val fullUserMessage = "$contextBlock\n\nپرسیاری گەشتیار:\n$userPrompt"
+            val fullUserMessage = "${languageInstruction(language)}\n\n$contextBlock\n\nTraveler question:\n$userPrompt"
 
             val historyContents: List<Content> = chatHistory.takeLast(6).map { msg ->
                 content(role = if (msg.isUser) "user" else "model") {
@@ -145,7 +192,15 @@ class HalabjaAiGuideRepository {
             }
 
             if (finalRaw.isBlank()) {
-                emit(AiGuideUiState.Error("مۆدێلی AI وەڵامی بەتاڵی گەڕاندەوە."))
+                emit(
+                    AiGuideUiState.Error(
+                        when (language) {
+                            MapGuideLanguage.ENGLISH -> "AI returned an empty response."
+                            MapGuideLanguage.ARABIC -> "أعاد الذكاء الاصطناعي استجابة فارغة."
+                            MapGuideLanguage.KURDISH -> "مۆدێلی AI وەڵامی بەتاڵی گەڕاندەوە."
+                        }
+                    )
+                )
             } else {
                 val validIds = places.map { it.id }.toSet()
                 val recommended = extractRecommendedIds(finalRaw, validIds)
@@ -158,36 +213,56 @@ class HalabjaAiGuideRepository {
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "AI Map assistant timed out", e)
-            emit(AiGuideUiState.Error("کاتی چاوەڕوانیی AI تەواو بوو. تکایە دووبارە هەوڵبدەرەوە."))
+            emit(
+                AiGuideUiState.Error(
+                    when (language) {
+                        MapGuideLanguage.ENGLISH -> "AI timed out. Please try again."
+                        MapGuideLanguage.ARABIC -> "انتهت مهلة الذكاء الاصطناعي. يرجى المحاولة مرة أخرى."
+                        MapGuideLanguage.KURDISH -> "کاتی چاوەڕوانیی AI تەواو بوو. تکایە دووبارە هەوڵبدەرەوە."
+                    }
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "AI Map assistant failed", e)
-            emit(AiGuideUiState.Error(e.localizedMessage ?: "کێشە لە پەیوەندیکردن بە AI ڕوویدا."))
+            emit(AiGuideUiState.Error(e.localizedMessage ?: "AI connection error."))
         }
     }
 
     suspend fun generatePlaceVoiceNarration(
         place: TouristPlace,
+        language: MapGuideLanguage,
         distanceKm: Double?,
         durationMinutes: Int?,
-        firstRouteStepKu: String?
+        firstRouteStep: String?
     ): Result<String> {
         return try {
             val distText = distanceKm?.let {
-                String.format(Locale.US, "%.1f کیلۆمەتر", it)
+                when (language) {
+                    MapGuideLanguage.KURDISH -> String.format(Locale.US, "%.1f کیلۆمەتر", it)
+                    MapGuideLanguage.ENGLISH -> String.format(Locale.US, "%.1f km", it)
+                    MapGuideLanguage.ARABIC -> String.format(Locale.US, "%.1f كم", it)
+                }
             } ?: place.distanceFromCenterKu
-            val etaText = durationMinutes?.let { "$it خولەک" } ?: "کاتی ئاسایی"
-            val stepHint = firstRouteStepKu?.let { "یەکەم هەنگاوی ڕێگا: $it" } ?: ""
+
+            val etaText = durationMinutes?.let { mins ->
+                when (language) {
+                    MapGuideLanguage.KURDISH -> "$mins خولەک"
+                    MapGuideLanguage.ENGLISH -> "$mins min"
+                    MapGuideLanguage.ARABIC -> "$mins دقيقة"
+                }
+            } ?: ""
 
             val prompt = """
-                بۆ گەشتیارێک کە ئەم شوێنەی لەسەر نەخشە هەڵبژاردووە، ڕێنماییەکی دەنگیی زۆر سەرنجڕاکێش و ڕوون بە کوردی سۆرانی لە ٢ بۆ ٣ ڕستەی کورتدا بنووسە کە بۆ خوێندنەوەی دەنگی گونجاو بێت (بەبێ سیمبولی مارکداون و بێ تاگی PLACE):
-                - ناوی شوێن: ${place.nameKu} (${place.subtitleKu})
-                - دووری و کات: $distText، نزیکەی $etaText بە ئۆتۆمبێل
-                - باشترین وەرز: ${place.bestSeasonKu}
-                - زانیاری: ${place.guideOverviewKu}
-                - ڕێنمایی: ${place.visitorTipsKu}
-                $stepHint
+                ${languageInstruction(language)}
+                Write 2 to 3 concise, warm spoken guide sentences suitable for audio narration (no markdown symbols like * or #, and no [[PLACE:...]] tags) for a traveler heading to this place in Halabja:
+                - Place name: ${place.nameKu} (${place.subtitleKu})
+                - Distance & ETA: $distText ${if (etaText.isNotEmpty()) "($etaText by car)" else ""}
+                - Best season: ${place.bestSeasonKu}
+                - Overview: ${place.guideOverviewKu}
+                - Tips: ${place.visitorTipsKu}
+                ${firstRouteStep?.let { "- First route direction: $it" } ?: ""}
             """.trimIndent()
 
             val narration = runWithFallback { model ->
@@ -199,7 +274,7 @@ class HalabjaAiGuideRepository {
             }.trim()
 
             if (narration.isBlank()) {
-                Result.failure(IllegalStateException("وەڵامی دەنگی AI بەتاڵ بوو."))
+                Result.failure(IllegalStateException("Empty AI voice narration"))
             } else {
                 Result.success(stripPlaceTags(narration))
             }
@@ -214,6 +289,86 @@ class HalabjaAiGuideRepository {
         }
     }
 
+    suspend fun interpretVoiceDestination(
+        audioBytes: ByteArray,
+        language: MapGuideLanguage,
+        places: List<TouristPlace>,
+        userLat: Double?,
+        userLng: Double?
+    ): Result<VoiceRouteInterpretation> {
+        return try {
+            val catalogLines = buildString {
+                places.forEach { p ->
+                    val dist = if (userLat != null && userLng != null) {
+                        String.format(
+                            Locale.US,
+                            "%.1f km",
+                            HalabjaRouteService.distanceKmBetween(userLat, userLng, p.latitude, p.longitude)
+                        )
+                    } else {
+                        p.distanceFromCenterKu
+                    }
+                    appendLine("id=${p.id} | ${p.nameKu} | ${p.subtitleKu} | distance=$dist")
+                }
+            }
+
+            val promptContent = content {
+                inlineData(audioBytes, "audio/mp4")
+                text(
+                    """
+                    ${languageInstruction(language)}
+                    Listen carefully to the traveler's voice audio (they may speak Kurdish Sorani like "ئەچم بۆ ئەحمەدئاوا" or "بمبە بۆ تەوێڵە", English, or Arabic).
+                    Catalog of Halabja & surrounding places:
+                    $catalogLines
+
+                    Return strict JSON with:
+                    - transcript: exact or clean transcription of what the user said.
+                    - matchedPlaceId: the single best matching `id` from the catalog above if the user named a destination (e.g., Ahmad Awa, Zalm, Khurmal, Tawela, Biyara, Anab, Ababeyli, Sirwan, Balambo, Nawroli, Shnroy, Monument, Bazaar, Chawg, Sazan, Darashish, Zamaqi, etc.), or "" if they asked a general question without a single destination.
+                    - reply: a friendly 1-2 sentence spoken response in the requested language confirming the route or answering their question.
+                    """.trimIndent()
+                )
+            }
+
+            val jsonText = runWithFallback(
+                primary = primaryVoiceRouteModel,
+                fallback = fallbackVoiceRouteModel
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(promptContent).collect { chunk ->
+                    chunk.text?.let { buffer.append(it) }
+                }
+                buffer.toString()
+            }.trim()
+
+            if (jsonText.isBlank()) {
+                return Result.failure(IllegalStateException("Empty voice route response"))
+            }
+
+            val obj = JSONObject(jsonText)
+            val transcript = obj.optString("transcript", "").trim()
+            val rawId = obj.optString("matchedPlaceId", "").trim()
+            val validIds = places.map { it.id }.toSet()
+            val matchedId = rawId.takeIf { it in validIds }
+            val reply = stripPlaceTags(obj.optString("reply", "").trim())
+
+            Result.success(
+                VoiceRouteInterpretation(
+                    transcript = transcript,
+                    matchedPlaceId = matchedId,
+                    reply = reply
+                )
+            )
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Voice destination recognition timed out", e)
+            Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Voice destination recognition failed", e)
+            Result.failure(e)
+        }
+    }
+
     private fun buildMapContextPrompt(
         places: List<TouristPlace>,
         selectedPlace: TouristPlace?,
@@ -223,19 +378,19 @@ class HalabjaAiGuideRepository {
     ): String {
         val sb = StringBuilder()
         if (userLat != null && userLng != null) {
-            sb.appendLine("شوێنی ئێستای بەکارهێنەر (GPS): $userLat, $userLng")
+            sb.appendLine("User GPS location: $userLat, $userLng")
         } else {
-            sb.appendLine("شوێنی دەستپێکی خەمڵێنراو: ناوەندی شاری هەڵەبجە (35.1785, 45.9868)")
+            sb.appendLine("Estimated starting point: Halabja city center (35.1785, 45.9868)")
         }
         if (selectedPlace != null) {
-            sb.appendLine("شوێنی هەڵبژێردراو لەسەر نەخشە: ${selectedPlace.nameKu} (id=${selectedPlace.id}) - ${selectedPlace.subtitleKu}")
+            sb.appendLine("Currently selected place on map: ${selectedPlace.nameKu} (id=${selectedPlace.id}) - ${selectedPlace.subtitleKu}")
             if (routeResult != null) {
                 sb.appendLine(
-                    "زانیاریی ڕێگای ئێستا: ${String.format(Locale.US, "%.1f", routeResult.distanceKm)} کم، نزیکەی ${routeResult.durationMinutes} خولەک."
+                    "Active route info: ${String.format(Locale.US, "%.1f", routeResult.distanceKm)} km, ~${routeResult.durationMinutes} min."
                 )
             }
         }
-        sb.appendLine("لیستی شوێنە بەردەستەکانی هەڵەبجە:")
+        sb.appendLine("Available places across Halabja Governorate:")
         val sortedPlaces = if (userLat != null && userLng != null) {
             places.sortedBy {
                 HalabjaRouteService.distanceKmBetween(userLat, userLng, it.latitude, it.longitude)
@@ -243,13 +398,13 @@ class HalabjaAiGuideRepository {
         } else {
             places
         }
-        sortedPlaces.take(26).forEach { p ->
+        sortedPlaces.forEach { p ->
             val km = if (userLat != null && userLng != null) {
-                String.format(Locale.US, "%.1f کم لە تۆوە", HalabjaRouteService.distanceKmBetween(userLat, userLng, p.latitude, p.longitude))
+                String.format(Locale.US, "%.1f km from user", HalabjaRouteService.distanceKmBetween(userLat, userLng, p.latitude, p.longitude))
             } else {
                 p.distanceFromCenterKu
             }
-            sb.appendLine("- id=${p.id} | ${p.nameKu} (${p.region.titleKu}, ${p.category.labelKu}) | دووری: $km | وەرز: ${p.bestSeasonKu} | ${p.subtitleKu}")
+            sb.appendLine("- id=${p.id} | ${p.nameKu} (${p.region.titleKu}, ${p.category.labelKu}) | dist: $km | season: ${p.bestSeasonKu} | ${p.subtitleKu}")
         }
         return sb.toString()
     }
@@ -263,7 +418,10 @@ class HalabjaAiGuideRepository {
     }
 
     private fun stripPlaceTags(text: String): String =
-        text.replace(PLACE_TAG_REGEX, "").replace(Regex("\\s{2,}"), " ").trim()
+        text.replace(PLACE_TAG_REGEX, "")
+            .replace(Regex("[*_`#]+"), "")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
 
     private companion object {
         const val TAG = "HalabjaAiGuideRepo"
@@ -285,3 +443,4 @@ class HalabjaAiGuideRepository {
         )
     }
 }
+

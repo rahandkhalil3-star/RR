@@ -7,6 +7,19 @@ struct DetailView: View {
 
     @State private var noteText: String = ""
     @State private var showSavedToast = false
+    @State private var selectedPhotoIndex: Int = 0
+
+    private var photoUrls: [String] {
+        var result: [String] = []
+        if let custom = place.customImageUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+           custom.hasPrefix("https://") {
+            result.append(custom)
+        }
+        for url in place.galleryUrls where url.hasPrefix("https://") && !result.contains(url) {
+            result.append(url)
+        }
+        return result
+    }
 
     var body: some View {
         let userState = store.state(for: place.id)
@@ -14,6 +27,37 @@ struct DetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerBanner(isFavorite: userState.isFavorite)
+
+                if photoUrls.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Array(photoUrls.enumerated()), id: \.offset) { idx, url in
+                                Button {
+                                    withAnimation {
+                                        selectedPhotoIndex = idx
+                                    }
+                                } label: {
+                                    BundleImageView(
+                                        imageName: place.bannerName,
+                                        customImageBase64: nil,
+                                        customImageUrl: url
+                                    )
+                                    .frame(width: 84, height: 58)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(
+                                                selectedPhotoIndex == idx ? HalabjaTheme.gold : Color.clear,
+                                                lineWidth: 2
+                                            )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
 
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(spacing: 8) {
@@ -85,7 +129,7 @@ struct DetailView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16))
 
                     // Map & Visited Actions
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Button {
                             store.mapFocusedPlace = place
                         } label: {
@@ -97,6 +141,18 @@ struct DetailView: View {
                                 .foregroundColor(.white)
                                 .clipShape(RoundedRectangle(cornerRadius: 14))
                         }
+
+                        Button {
+                            openInAppleMaps()
+                        } label: {
+                            Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
+                                .font(.headline)
+                                .padding(13)
+                                .background(HalabjaTheme.gold.opacity(0.22))
+                                .foregroundColor(HalabjaTheme.emerald)
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                        }
+                        .accessibilityLabel("Apple Maps")
 
                         Button {
                             store.toggleVisited(place.id)
@@ -170,20 +226,31 @@ struct DetailView: View {
     }
 
     private func headerBanner(isFavorite: Bool) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            BundleImageView(
-                imageName: place.bannerName,
-                customImageBase64: place.customImageBase64,
-                customImageUrl: place.customImageUrl
-            )
-            .frame(height: 245)
-            .clipped()
+        let urls = photoUrls
+        let count = max(1, urls.count)
+
+        return ZStack(alignment: .bottomLeading) {
+            TabView(selection: $selectedPhotoIndex) {
+                ForEach(0..<count, id: \.self) { idx in
+                    BundleImageView(
+                        imageName: place.bannerName,
+                        customImageBase64: idx == 0 ? place.customImageBase64 : nil,
+                        customImageUrl: idx < urls.count ? urls[idx] : place.customImageUrl
+                    )
+                    .frame(height: 255)
+                    .clipped()
+                    .tag(idx)
+                }
+            }
+            .frame(height: 255)
+            .tabViewStyle(.page(indexDisplayMode: .never))
 
             LinearGradient(
-                colors: [.black.opacity(0.25), .black.opacity(0.86)],
+                colors: [.black.opacity(0.25), .clear, .black.opacity(0.86)],
                 startPoint: .top,
                 endPoint: .bottom
             )
+            .allowsHitTesting(false)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(store.regionTitle(place.region))
@@ -203,17 +270,29 @@ struct DetailView: View {
                     .foregroundColor(.white.opacity(0.9))
             }
             .padding(16)
+            .allowsHitTesting(false)
         }
         .overlay(alignment: .topTrailing) {
-            Button {
-                store.toggleFavorite(place.id)
-            } label: {
-                Image(systemName: isFavorite ? "heart.fill" : "heart")
-                    .font(.title3)
-                    .foregroundColor(isFavorite ? HalabjaTheme.crimson : .white)
-                    .padding(10)
-                    .background(Color.black.opacity(0.45))
-                    .clipShape(Circle())
+            HStack(spacing: 8) {
+                if count > 1 {
+                    Text("\(selectedPhotoIndex + 1) / \(count)")
+                        .font(.caption2.bold())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.5))
+                        .clipShape(Capsule())
+                }
+                Button {
+                    store.toggleFavorite(place.id)
+                } label: {
+                    Image(systemName: isFavorite ? "heart.fill" : "heart")
+                        .font(.title3)
+                        .foregroundColor(isFavorite ? HalabjaTheme.crimson : .white)
+                        .padding(10)
+                        .background(Color.black.opacity(0.45))
+                        .clipShape(Circle())
+                }
             }
             .padding(14)
         }

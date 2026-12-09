@@ -17,7 +17,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +47,7 @@ import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.OpenInNew
@@ -95,6 +95,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.remote.HalabjaRouteService
 import com.example.model.EditableRegion
+import com.example.model.MapGuideLanguage
 import com.example.model.TouristPlace
 import com.example.model.TouristRegion
 import com.example.ui.components.PlaceBannerImage
@@ -104,9 +105,11 @@ import com.example.ui.theme.PomegranateCrimson
 import com.example.ui.theme.SirwanTeal
 import com.example.ui.viewmodel.HalabjaMapViewModel
 import com.example.util.KurdishVoiceSpeaker
+import com.example.util.VoiceCommandRecorder
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
+import kotlinx.coroutines.delay
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
@@ -134,6 +137,10 @@ fun HalabjaMapScreen(
     val voiceState by voiceSpeaker.state.collectAsStateWithLifecycle()
     var showAiSheet by remember { mutableStateOf(false) }
 
+    val voiceRecorder = remember(context) { VoiceCommandRecorder(context.applicationContext) }
+    val pinIconCache = remember { mutableMapOf<String, BitmapDrawable>() }
+    val userDotDrawable = remember(context) { createUserLocationDrawable(context) }
+
     val fusedClient = remember(context) {
         LocationServices.getFusedLocationProviderClient(context)
     }
@@ -147,6 +154,73 @@ fun HalabjaMapScreen(
         if (granted) {
             fetchCurrentLocationOnce(context, fusedClient) { lat, lng ->
                 mapViewModel.updateUserLocation(lat, lng)
+            }
+        }
+    }
+
+    val toggleVoiceDestinationCapture = {
+        if (mapState.isRecordingVoiceCommand) {
+            val bytes = voiceRecorder.stopAndReadBytes()
+            mapViewModel.processSpokenAudioCommand(
+                audioBytes = bytes,
+                allPlaces = allPlaces,
+                voiceSpeaker = voiceSpeaker,
+                onNoSinglePlaceMatched = { showAiSheet = true }
+            )
+        } else if (!mapState.isProcessingVoiceCommand) {
+            voiceSpeaker.stop()
+            val started = voiceRecorder.startRecording()
+            if (started) {
+                mapViewModel.setRecordingVoiceCommand(true)
+            } else {
+                Toast.makeText(context, "مایکرۆفۆن بەردەست نییە", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            voiceSpeaker.stop()
+            if (voiceRecorder.startRecording()) {
+                mapViewModel.setRecordingVoiceCommand(true)
+            }
+        } else {
+            Toast.makeText(
+                context,
+                when (mapState.selectedLanguage) {
+                    MapGuideLanguage.KURDISH -> "مۆڵەتی مایکرۆفۆن پێویستە بۆ قسەکردن لەگەڵ AI"
+                    MapGuideLanguage.ENGLISH -> "Microphone permission is required for voice routing"
+                    MapGuideLanguage.ARABIC -> "إذن الميكروفون مطلوب للتوجيه الصوتي"
+                },
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    val handleVoiceCommandClick = {
+        val micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (micGranted) {
+            toggleVoiceDestinationCapture()
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    // Auto-finish recording cleanly after 11 seconds max if user forgets to tap stop
+    LaunchedEffect(mapState.isRecordingVoiceCommand) {
+        if (mapState.isRecordingVoiceCommand) {
+            delay(11_000L)
+            if (mapState.isRecordingVoiceCommand) {
+                val bytes = voiceRecorder.stopAndReadBytes()
+                mapViewModel.processSpokenAudioCommand(
+                    audioBytes = bytes,
+                    allPlaces = allPlaces,
+                    voiceSpeaker = voiceSpeaker,
+                    onNoSinglePlaceMatched = { showAiSheet = true }
+                )
             }
         }
     }
@@ -214,18 +288,18 @@ fun HalabjaMapScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            voiceRecorder.stopAndDiscard()
             mapView.onDetach()
         }
     }
 
-    // Update map tile style
     LaunchedEffect(mapState.isTerrainMap) {
         mapView.setTileSource(
             if (mapState.isTerrainMap) TileSourceFactory.OpenTopo else TileSourceFactory.MAPNIK
         )
     }
 
-    // Sync markers, user GPS dot, and route polyline onto OSMDroid MapView
+    // Sync Google Maps-style polyline, cached markers, and user GPS dot onto OSMDroid MapView
     LaunchedEffect(
         filteredPlaces,
         mapState.selectedPlace?.id,
@@ -235,41 +309,53 @@ fun HalabjaMapScreen(
     ) {
         mapView.overlays.clear()
 
-        // 1. Route Polyline
+        // 1. Google Maps-style Driving Route Polyline
         val route = mapState.activeRoute
         if (route != null && route.points.size >= 2) {
-            val outerGlow = Polyline().apply {
+            val outerBorder = Polyline().apply {
                 setPoints(route.points)
-                outlinePaint.color = HalabjaEmerald.toArgb()
-                outlinePaint.strokeWidth = 16f
+                outlinePaint.color = android.graphics.Color.rgb(23, 78, 166) // Google Maps deep route border
+                outlinePaint.strokeWidth = 20f
                 outlinePaint.strokeCap = Paint.Cap.ROUND
                 outlinePaint.strokeJoin = Paint.Join.ROUND
             }
-            val innerPath = Polyline().apply {
+            val innerBlue = Polyline().apply {
                 setPoints(route.points)
-                outlinePaint.color = HawramanGold.toArgb()
-                outlinePaint.strokeWidth = 8f
+                outlinePaint.color = android.graphics.Color.rgb(26, 115, 232) // Google Maps vivid navigation blue
+                outlinePaint.strokeWidth = 12f
                 outlinePaint.strokeCap = Paint.Cap.ROUND
                 outlinePaint.strokeJoin = Paint.Join.ROUND
             }
-            mapView.overlays.add(outerGlow)
-            mapView.overlays.add(innerPath)
+            val centerHighlight = Polyline().apply {
+                setPoints(route.points)
+                outlinePaint.color = android.graphics.Color.rgb(138, 180, 248)
+                outlinePaint.strokeWidth = 3.5f
+                outlinePaint.strokeCap = Paint.Cap.ROUND
+                outlinePaint.strokeJoin = Paint.Join.ROUND
+            }
+            mapView.overlays.add(outerBorder)
+            mapView.overlays.add(innerBlue)
+            mapView.overlays.add(centerHighlight)
         }
 
-        // 2. Tourist Place Markers
+        // 2. Tourist Place Markers (reusing cached BitmapDrawables to prevent jitter/GC stalls)
         filteredPlaces.forEach { place ->
             val isSelected = place.id == mapState.selectedPlace?.id
-            val marker = Marker(mapView).apply {
-                position = GeoPoint(place.latitude, place.longitude)
-                title = place.nameKu
-                snippet = place.subtitleKu
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                icon = createHalabjaPinDrawable(
+            val cacheKey = "${place.region.name}_${isSelected}_${place.isFeatured}"
+            val iconDrawable = pinIconCache.getOrPut(cacheKey) {
+                createHalabjaPinDrawable(
                     context = context,
                     fillColor = place.region.accentColor.toArgb(),
                     isSelected = isSelected,
                     isFeatured = place.isFeatured
                 )
+            }
+            val marker = Marker(mapView).apply {
+                position = GeoPoint(place.latitude, place.longitude)
+                title = place.nameKu
+                snippet = place.subtitleKu
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                icon = iconDrawable
                 setOnMarkerClickListener { _, _ ->
                     mapViewModel.selectPlace(place, buildRouteImmediately = true)
                     true
@@ -286,7 +372,7 @@ fun HalabjaMapScreen(
                 position = GeoPoint(uLat, uLng)
                 title = "شوێنی تۆ"
                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                icon = createUserLocationDrawable(context)
+                icon = userDotDrawable
             }
             mapView.overlays.add(userMarker)
         }
@@ -294,28 +380,36 @@ fun HalabjaMapScreen(
         mapView.invalidate()
     }
 
-    // Smooth camera focus when selected place or route updates
-    LaunchedEffect(mapState.selectedPlace?.id, mapState.activeRoute) {
+    // Smooth single-shot camera focus once route finishes loading (prevents double-jump)
+    LaunchedEffect(mapState.selectedPlace?.id, mapState.activeRoute, mapState.isRouteLoading) {
+        if (mapState.isRouteLoading) return@LaunchedEffect
         val selected = mapState.selectedPlace ?: return@LaunchedEffect
         val route = mapState.activeRoute
         if (route != null && route.points.size >= 2) {
             val lats = route.points.map { it.latitude }
             val lngs = route.points.map { it.longitude }
-            val north = (lats.maxOrNull() ?: selected.latitude) + 0.015
-            val south = (lats.minOrNull() ?: selected.latitude) - 0.015
-            val east = (lngs.maxOrNull() ?: selected.longitude) + 0.015
-            val west = (lngs.minOrNull() ?: selected.longitude) - 0.015
+            val maxLat = lats.maxOrNull() ?: selected.latitude
+            val minLat = lats.minOrNull() ?: selected.latitude
+            val maxLng = lngs.maxOrNull() ?: selected.longitude
+            val minLng = lngs.minOrNull() ?: selected.longitude
+            val latSpan = (maxLat - minLat).coerceAtLeast(0.015)
+            val lngSpan = (maxLng - minLng).coerceAtLeast(0.015)
+            // Expand south padding extra so the bottom place card never covers the destination/route
+            val north = maxLat + latSpan * 0.25
+            val south = minLat - latSpan * 0.65
+            val east = maxLng + lngSpan * 0.22
+            val west = minLng - lngSpan * 0.22
             if (north > south && east > west) {
                 mapView.post {
                     try {
-                        mapView.zoomToBoundingBox(BoundingBox(north, east, south, west), true, 110)
+                        mapView.zoomToBoundingBox(BoundingBox(north, east, south, west), true, 90)
                     } catch (_: Exception) {
-                        mapView.controller.animateTo(GeoPoint(selected.latitude, selected.longitude), 13.8, 650L)
+                        mapView.controller.animateTo(GeoPoint(selected.latitude, selected.longitude), 13.5, 550L)
                     }
                 }
             }
         } else {
-            mapView.controller.animateTo(GeoPoint(selected.latitude, selected.longitude), 13.8, 650L)
+            mapView.controller.animateTo(GeoPoint(selected.latitude, selected.longitude), 13.5, 550L)
         }
     }
 
@@ -331,15 +425,57 @@ fun HalabjaMapScreen(
                 .testTag("halabja_osm_map")
         )
 
-        // Top Floating Controls: Region Filter Chips + Voice Status Banner
+        // Top Floating Controls: Language Switcher + Region Filter Chips + Floating Voice Banner
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(top = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(top = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            // 3-Language Switcher Bar right at top of map
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MapGuideLanguage.entries.forEach { lang ->
+                            val isSelected = mapState.selectedLanguage == lang
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isSelected) HalabjaEmerald else Color.Transparent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { mapViewModel.setLanguage(lang, voiceSpeaker) }
+                                    .testTag("map_lang_${lang.code}")
+                            ) {
+                                Text(
+                                    text = lang.nativeLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Region Filter Chips
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -350,7 +486,15 @@ fun HalabjaMapScreen(
                 FilterChip(
                     selected = mapState.regionFilter == null,
                     onClick = { mapViewModel.setRegionFilter(null) },
-                    label = { Text("هەموو (${allPlaces.size})") },
+                    label = {
+                        Text(
+                            when (mapState.selectedLanguage) {
+                                MapGuideLanguage.KURDISH -> "هەموو (${allPlaces.size})"
+                                MapGuideLanguage.ENGLISH -> "All (${allPlaces.size})"
+                                MapGuideLanguage.ARABIC -> "الكل (${allPlaces.size})"
+                            }
+                        )
+                    },
                     colors = FilterChipDefaults.filterChipColors(
                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                         selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -371,15 +515,24 @@ fun HalabjaMapScreen(
                 }
             }
 
-            // Active Voice Speaking Pill
+            // Active Voice / Listening Banner (anchored inside top Column, never shifts side buttons)
+            val showTopStatusBanner = mapState.isRecordingVoiceCommand ||
+                mapState.isProcessingVoiceCommand ||
+                voiceState.isGenerating ||
+                voiceState.isSpeaking
+
             AnimatedVisibility(
-                visible = voiceState.isGenerating || voiceState.isSpeaking,
+                visible = showTopStatusBanner,
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
+                val bannerColor = when {
+                    mapState.isRecordingVoiceCommand -> PomegranateCrimson.copy(alpha = 0.95f)
+                    else -> HalabjaEmerald.copy(alpha = 0.95f)
+                }
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = HalabjaEmerald.copy(alpha = 0.95f),
+                    color = bannerColor,
                     shadowElevation = 6.dp,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -389,16 +542,23 @@ fun HalabjaMapScreen(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (voiceState.isGenerating) {
+                        if (mapState.isProcessingVoiceCommand || voiceState.isGenerating) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
                                 color = HawramanGold,
                                 strokeWidth = 2.dp
                             )
+                        } else if (mapState.isRecordingVoiceCommand) {
+                            Icon(
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = "Listening",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
                         } else {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = "دەنگی کوردی",
+                                contentDescription = "Voice",
                                 tint = HawramanGold,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -406,32 +566,62 @@ fun HalabjaMapScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (voiceState.isGenerating) "ئامادەکردنی دەنگی کوردی..." else voiceState.sourceLabel.ifBlank { "ڕێبەری دەنگی کوردی" },
+                                text = when {
+                                    mapState.isRecordingVoiceCommand -> when (mapState.selectedLanguage) {
+                                        MapGuideLanguage.KURDISH -> "گوێ دەگرم... بڵێ ئەچم بۆ کوێ"
+                                        MapGuideLanguage.ENGLISH -> "Listening... Say where you want to go"
+                                        MapGuideLanguage.ARABIC -> "أستمع الآن... قل إلى أين تذهب"
+                                    }
+                                    mapState.isProcessingVoiceCommand -> when (mapState.selectedLanguage) {
+                                        MapGuideLanguage.KURDISH -> "AI شوێنەکە دیاری دەکات و هێڵەکە دەکێشێت..."
+                                        MapGuideLanguage.ENGLISH -> "AI is finding the place & route..."
+                                        MapGuideLanguage.ARABIC -> "الذكاء الاصطناعي يحدد المكان والمسار..."
+                                    }
+                                    voiceState.isGenerating -> when (mapState.selectedLanguage) {
+                                        MapGuideLanguage.KURDISH -> "ئامادەکردنی دەنگی AI..."
+                                        MapGuideLanguage.ENGLISH -> "Preparing AI voice..."
+                                        MapGuideLanguage.ARABIC -> "تحضير الصوت الذكي..."
+                                    }
+                                    else -> voiceState.sourceLabel.ifBlank { "AI Guide" }
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = HawramanGold,
+                                color = if (mapState.isRecordingVoiceCommand) Color.White else HawramanGold,
                                 fontWeight = FontWeight.Bold
                             )
-                            Text(
-                                text = voiceState.currentText.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            val sub = when {
+                                mapState.isRecordingVoiceCommand -> when (mapState.selectedLanguage) {
+                                    MapGuideLanguage.KURDISH -> "نمونە: «ئەچم بۆ ئەحمەدئاوا» یان «تەوێڵە»"
+                                    MapGuideLanguage.ENGLISH -> "Example: \"Take me to Ahmad Awa\""
+                                    MapGuideLanguage.ARABIC -> "مثال: «أريد الذهاب إلى أحمد آوا»"
+                                }
+                                mapState.isProcessingVoiceCommand -> ""
+                                else -> voiceState.currentText.orEmpty()
+                            }
+                            if (sub.isNotBlank()) {
+                                Text(
+                                    text = sub,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        IconButton(onClick = { voiceSpeaker.stop() }) {
-                            Icon(
-                                imageVector = Icons.Default.Stop,
-                                contentDescription = "وەستاندنی دەنگ",
-                                tint = Color.White
-                            )
+                        if (mapState.isRecordingVoiceCommand) {
+                            IconButton(onClick = handleVoiceCommandClick) {
+                                Icon(Icons.Default.Stop, contentDescription = "Stop", tint = Color.White)
+                            }
+                        } else if (voiceState.isSpeaking || voiceState.isGenerating) {
+                            IconButton(onClick = { voiceSpeaker.stop() }) {
+                                Icon(Icons.Default.Stop, contentDescription = "Stop Voice", tint = Color.White)
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Right-side Map Controls (Terrain toggle, My Location, Center Halabja, AI Companion)
+        // Fixed Right-Side Map Controls (anchored statically at CenterEnd so top banner never shifts them)
         Column(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
@@ -446,7 +636,7 @@ fun HalabjaMapScreen(
             ) {
                 Icon(
                     imageVector = if (mapState.isTerrainMap) Icons.Default.Layers else Icons.Default.Terrain,
-                    contentDescription = "گۆڕینی جۆری نەخشە"
+                    contentDescription = "Map style"
                 )
             }
 
@@ -469,7 +659,7 @@ fun HalabjaMapScreen(
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = if (mapState.userLat != null) SirwanTeal else MaterialTheme.colorScheme.primary
             ) {
-                Icon(Icons.Default.MyLocation, contentDescription = "شوێنی من")
+                Icon(Icons.Default.MyLocation, contentDescription = "My location")
             }
 
             SmallFloatingActionButton(
@@ -483,8 +673,48 @@ fun HalabjaMapScreen(
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.primary
             ) {
-                Icon(Icons.Default.Explore, contentDescription = "ناوەندی هەڵەبجە")
+                Icon(Icons.Default.Explore, contentDescription = "Halabja center")
             }
+
+            // Voice-to-Destination Mic FAB ("بڵێ بچم بۆ کوێ؟")
+            ExtendedFloatingActionButton(
+                onClick = handleVoiceCommandClick,
+                containerColor = if (mapState.isRecordingVoiceCommand) PomegranateCrimson else HawramanGold,
+                contentColor = if (mapState.isRecordingVoiceCommand) Color.White else Color(0xFF191D1A),
+                icon = {
+                    if (mapState.isProcessingVoiceCommand) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color(0xFF191D1A)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (mapState.isRecordingVoiceCommand) Icons.Default.Stop else Icons.Default.Mic,
+                            contentDescription = "Voice Route"
+                        )
+                    }
+                },
+                text = {
+                    Text(
+                        text = if (mapState.isRecordingVoiceCommand) {
+                            when (mapState.selectedLanguage) {
+                                MapGuideLanguage.KURDISH -> "وەستان و ناردن"
+                                MapGuideLanguage.ENGLISH -> "Done"
+                                MapGuideLanguage.ARABIC -> "إرسال"
+                            }
+                        } else {
+                            when (mapState.selectedLanguage) {
+                                MapGuideLanguage.KURDISH -> "بڵێ ئەچم بۆ کوێ؟"
+                                MapGuideLanguage.ENGLISH -> "Speak Route"
+                                MapGuideLanguage.ARABIC -> "قل وجهتك"
+                            }
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                modifier = Modifier.testTag("voice_destination_fab")
+            )
 
             ExtendedFloatingActionButton(
                 onClick = { showAiSheet = true },
@@ -497,7 +727,16 @@ fun HalabjaMapScreen(
                         tint = HawramanGold
                     )
                 },
-                text = { Text("ڕێبەری AI", fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        text = when (mapState.selectedLanguage) {
+                            MapGuideLanguage.KURDISH -> "ڕێبەری AI"
+                            MapGuideLanguage.ENGLISH -> "AI Guide"
+                            MapGuideLanguage.ARABIC -> "دليل AI"
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
+                },
                 modifier = Modifier.testTag("open_ai_map_button")
             )
         }
@@ -514,6 +753,7 @@ fun HalabjaMapScreen(
                 SelectedPlaceMapCard(
                     place = selected,
                     regionTitle = regionTitleLookup(selected.region),
+                    selectedLanguage = mapState.selectedLanguage,
                     route = mapState.activeRoute,
                     isRouteLoading = mapState.isRouteLoading,
                     currentStepIndex = mapState.currentStepIndex,
@@ -535,7 +775,7 @@ fun HalabjaMapScreen(
                         try {
                             context.startActivity(Intent(Intent.ACTION_VIEW, geoUri))
                         } catch (_: Exception) {
-                            Toast.makeText(context, "نەخشەی دەرەکی نەدۆزرایەوە", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "External map app not found", Toast.LENGTH_SHORT).show()
                         }
                     }
                 )
@@ -554,7 +794,15 @@ fun HalabjaMapScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = if (mapState.userLat != null) "شوێنە نزیکەکان لە تۆوە • کرتە لە هەر شوێنێک بکە" else "شوێنێک لەسەر نەخشەکە هەڵبژێرە بۆ ڕێنمایی دەنگی",
+                                text = when (mapState.selectedLanguage) {
+                                    MapGuideLanguage.KURDISH ->
+                                        if (mapState.userLat != null) "شوێنە نزیکەکان • کرتە بکە یان بە دەنگ ناوی شوێنێک بڵێ"
+                                        else "شوێنێک هەڵبژێرە یان بە دەنگ بڵێ «ئەچم بۆ ئەحمەدئاوا»"
+                                    MapGuideLanguage.ENGLISH ->
+                                        "Tap any Halabja landmark or tap Speak Route to navigate"
+                                    MapGuideLanguage.ARABIC ->
+                                        "اختر معلماً أو اضغط على التحدث لتحديد المسار"
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -567,6 +815,7 @@ fun HalabjaMapScreen(
                         items(filteredPlaces, key = { "map_card_${it.id}" }) { place ->
                             MapPlaceMiniCard(
                                 place = place,
+                                selectedLanguage = mapState.selectedLanguage,
                                 userLat = mapState.userLat,
                                 userLng = mapState.userLng,
                                 onClick = { mapViewModel.selectPlace(place, buildRouteImmediately = true) }
@@ -584,8 +833,13 @@ fun HalabjaMapScreen(
             aiState = mapState.aiState,
             aiErrorMessage = mapState.aiErrorMessage,
             voiceState = voiceState,
+            selectedLanguage = mapState.selectedLanguage,
+            isRecordingVoice = mapState.isRecordingVoiceCommand,
+            isProcessingVoice = mapState.isProcessingVoiceCommand,
             allPlaces = allPlaces,
             selectedPlace = mapState.selectedPlace,
+            onSelectLanguage = { lang -> mapViewModel.setLanguage(lang, voiceSpeaker) },
+            onToggleVoiceCommand = { handleVoiceCommandClick() },
             onDismiss = {
                 mapViewModel.clearAiError()
                 showAiSheet = false
@@ -598,7 +852,7 @@ fun HalabjaMapScreen(
                     speakReplyAloud = speakReply
                 )
             },
-            onSpeakText = { text -> voiceSpeaker.speak(text) },
+            onSpeakText = { text -> voiceSpeaker.speak(text, language = mapState.selectedLanguage) },
             onStopVoice = { voiceSpeaker.stop() },
             onSelectRecommendedPlace = { place ->
                 mapViewModel.selectPlace(
@@ -616,6 +870,7 @@ fun HalabjaMapScreen(
 private fun SelectedPlaceMapCard(
     place: TouristPlace,
     regionTitle: String,
+    selectedLanguage: MapGuideLanguage,
     route: com.example.data.remote.HalabjaRouteResult?,
     isRouteLoading: Boolean,
     currentStepIndex: Int,
@@ -676,10 +931,18 @@ private fun SelectedPlaceMapCard(
                     val startLng = userLng ?: HalabjaMapViewModel.HALABJA_CENTER_LNG
                     val directKm = HalabjaRouteService.distanceKmBetween(startLat, startLng, place.latitude, place.longitude)
                     val summary = if (route != null) {
-                        val originLabel = if (userLat != null) "لە تۆوە" else "لە ناوەندی هەڵەبجەوە"
-                        "$originLabel: ${String.format(Locale.US, "%.1f", route.distanceKm)} کم • ${route.durationMinutes} خولەک"
+                        when (selectedLanguage) {
+                            MapGuideLanguage.KURDISH -> {
+                                val originLabel = if (userLat != null) "لە تۆوە" else "لە ناوەندی هەڵەبجەوە"
+                                "$originLabel: ${String.format(Locale.US, "%.1f", route.distanceKm)} کم • ${route.durationMinutes} خولەک"
+                            }
+                            MapGuideLanguage.ENGLISH ->
+                                "${String.format(Locale.US, "%.1f", route.distanceKm)} km • ${route.durationMinutes} min drive"
+                            MapGuideLanguage.ARABIC ->
+                                "المسافة: ${String.format(Locale.US, "%.1f", route.distanceKm)} كم • ${route.durationMinutes} دقيقة"
+                        }
                     } else {
-                        "دووری: ${String.format(Locale.US, "%.1f", directKm)} کم"
+                        "${String.format(Locale.US, "%.1f", directKm)} km"
                     }
                     Text(
                         text = summary,
@@ -688,7 +951,7 @@ private fun SelectedPlaceMapCard(
                     )
                 }
                 IconButton(onClick = onClose) {
-                    Icon(Icons.Default.Close, contentDescription = "داخستن")
+                    Icon(Icons.Default.Close, contentDescription = "Close")
                 }
             }
 
@@ -700,7 +963,11 @@ private fun SelectedPlaceMapCard(
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "نەخشەی ڕێگا و ڕێنمایی کوردی ئامادە دەکرێت...",
+                        text = when (selectedLanguage) {
+                            MapGuideLanguage.KURDISH -> "نەخشەی ڕێگا و ڕێنمایی کوردی ئامادە دەکرێت..."
+                            MapGuideLanguage.ENGLISH -> "Calculating road route..."
+                            MapGuideLanguage.ARABIC -> "جاري رسم مسار الطريق..."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -732,7 +999,11 @@ private fun SelectedPlaceMapCard(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "هەنگاوی ${safeIndex + 1} لە ${route.steps.size}",
+                                    text = when (selectedLanguage) {
+                                        MapGuideLanguage.KURDISH -> "هەنگاوی ${safeIndex + 1} لە ${route.steps.size}"
+                                        MapGuideLanguage.ENGLISH -> "Step ${safeIndex + 1} of ${route.steps.size}"
+                                        MapGuideLanguage.ARABIC -> "الخطوة ${safeIndex + 1} من ${route.steps.size}"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold
@@ -746,7 +1017,7 @@ private fun SelectedPlaceMapCard(
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = "پێشوو"
+                                        contentDescription = "Previous"
                                     )
                                 }
                                 IconButton(
@@ -756,7 +1027,7 @@ private fun SelectedPlaceMapCard(
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                        contentDescription = "دواتر"
+                                        contentDescription = "Next"
                                     )
                                 }
                             }
@@ -808,7 +1079,15 @@ private fun SelectedPlaceMapCard(
                 ) {
                     Icon(Icons.Default.Directions, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("ڕێنمایی دەنگی", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    Text(
+                        text = when (selectedLanguage) {
+                            MapGuideLanguage.KURDISH -> "ڕێنمایی دەنگی"
+                            MapGuideLanguage.ENGLISH -> "Voice Route"
+                            MapGuideLanguage.ARABIC -> "توجيه صوتي"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1
+                    )
                 }
 
                 Button(
@@ -827,7 +1106,15 @@ private fun SelectedPlaceMapCard(
                         Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("ڕێبەری AI کوردی", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    Text(
+                        text = when (selectedLanguage) {
+                            MapGuideLanguage.KURDISH -> "ڕێبەری AI"
+                            MapGuideLanguage.ENGLISH -> "AI Briefing"
+                            MapGuideLanguage.ARABIC -> "شرح AI"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1
+                    )
                 }
             }
 
@@ -842,15 +1129,27 @@ private fun SelectedPlaceMapCard(
                 ) {
                     Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("زانیاری تەواو")
+                    Text(
+                        when (selectedLanguage) {
+                            MapGuideLanguage.KURDISH -> "زانیاری تەواو"
+                            MapGuideLanguage.ENGLISH -> "Full Info"
+                            MapGuideLanguage.ARABIC -> "التفاصيل"
+                        }
+                    )
                 }
                 OutlinedButton(
                     onClick = onOpenExternalMaps,
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Icon(Icons.Default.OpenInNew, contentDescription = "کردنەوە لە نەخشەی دەرەکی", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.OpenInNew, contentDescription = "External map", modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("دەرەکی")
+                    Text(
+                        when (selectedLanguage) {
+                            MapGuideLanguage.KURDISH -> "دەرەکی"
+                            MapGuideLanguage.ENGLISH -> "Maps App"
+                            MapGuideLanguage.ARABIC -> "خرائط"
+                        }
+                    )
                 }
             }
         }
@@ -860,6 +1159,7 @@ private fun SelectedPlaceMapCard(
 @Composable
 private fun MapPlaceMiniCard(
     place: TouristPlace,
+    selectedLanguage: MapGuideLanguage,
     userLat: Double?,
     userLng: Double?,
     onClick: () -> Unit
@@ -867,6 +1167,11 @@ private fun MapPlaceMiniCard(
     val startLat = userLat ?: HalabjaMapViewModel.HALABJA_CENTER_LAT
     val startLng = userLng ?: HalabjaMapViewModel.HALABJA_CENTER_LNG
     val km = HalabjaRouteService.distanceKmBetween(startLat, startLng, place.latitude, place.longitude)
+    val unitKm = when (selectedLanguage) {
+        MapGuideLanguage.KURDISH -> "کم"
+        MapGuideLanguage.ENGLISH -> "km"
+        MapGuideLanguage.ARABIC -> "كم"
+    }
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -906,7 +1211,7 @@ private fun MapPlaceMiniCard(
                     maxLines = 1
                 )
                 Text(
-                    text = "${String.format(Locale.US, "%.1f", km)} کم",
+                    text = "${String.format(Locale.US, "%.1f", km)} $unitKm",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -935,7 +1240,7 @@ private fun fetchCurrentLocationOnce(
             }
         }
         .addOnFailureListener {
-            Toast.makeText(context, "GPS نەتوانرا دیاری بکرێت؛ ناوەندی هەڵەبجە بەکاردێت", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "GPS unavailable; using Halabja center", Toast.LENGTH_SHORT).show()
         }
 }
 

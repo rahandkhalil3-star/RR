@@ -63,7 +63,7 @@ struct InAppAdminView: View {
                         Button {
                             Task { await store.seedDefaultPlaces(overwriteExisting: false) }
                         } label: {
-                            Label("هاوردەکردنی ٢٤ شوێنە بنەڕەتییەکە", systemImage: "icloud.and.arrow.up.fill")
+                            Label("هاوردەکردنی ٣١ شوێنە بنەڕەتییەکە", systemImage: "icloud.and.arrow.up.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 9)

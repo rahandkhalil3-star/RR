@@ -8,6 +8,7 @@ import android.media.MediaPlayer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.example.model.MapGuideLanguage
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -74,8 +75,8 @@ class KurdishVoiceSpeaker(
         )
     }
 
-    private val audioCache = object : LinkedHashMap<String, ByteArray>(12, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > 10
+    private val audioCache = object : LinkedHashMap<String, ByteArray>(14, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > 12
     }
 
     private var mediaPlayer: MediaPlayer? = null
@@ -91,22 +92,8 @@ class KurdishVoiceSpeaker(
         try {
             localTts = TextToSpeech(context.applicationContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
-                    val locales = listOf(
-                        Locale.forLanguageTag("ckb-IQ"),
-                        Locale.forLanguageTag("ku"),
-                        Locale.forLanguageTag("ar-IQ"),
-                        Locale.forLanguageTag("fa-IR")
-                    )
-                    for (loc in locales) {
-                        val res = localTts?.setLanguage(loc)
-                        if (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED) {
-                            localTtsReady = true
-                            break
-                        }
-                    }
-                    if (!localTtsReady) {
-                        localTts?.setLanguage(Locale.US)
-                    }
+                    localTtsReady = true
+                    applyLocaleForLanguage(MapGuideLanguage.KURDISH)
                     localTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
                             _state.value = _state.value.copy(isGenerating = false, isSpeaking = true)
@@ -128,12 +115,54 @@ class KurdishVoiceSpeaker(
         }
     }
 
+    private fun applyLocaleForLanguage(language: MapGuideLanguage) {
+        val tts = localTts ?: return
+        val candidates = when (language) {
+            MapGuideLanguage.ENGLISH -> listOf(Locale.US, Locale.UK)
+            MapGuideLanguage.ARABIC -> listOf(
+                Locale.forLanguageTag("ar-IQ"),
+                Locale.forLanguageTag("ar-SA"),
+                Locale.forLanguageTag("ar")
+            )
+            MapGuideLanguage.KURDISH -> listOf(
+                Locale.forLanguageTag("ckb-IQ"),
+                Locale.forLanguageTag("ku"),
+                Locale.forLanguageTag("ar-IQ"),
+                Locale.forLanguageTag("fa-IR")
+            )
+        }
+        for (loc in candidates) {
+            val res = tts.setLanguage(loc)
+            if (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED) {
+                return
+            }
+        }
+        tts.setLanguage(Locale.US)
+    }
+
+    private fun cleanSpeechText(raw: String): String =
+        raw.replace(Regex("[*_`#>]+"), " ")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+
     fun speak(
-        kurdishText: String,
-        style: String = "warm, clear Central Kurdish Sorani navigation and travel guide"
+        text: String,
+        language: MapGuideLanguage = MapGuideLanguage.KURDISH,
+        style: String? = null
     ) {
-        val clean = kurdishText.trim()
+        val clean = cleanSpeechText(text)
         if (clean.isEmpty()) return
+
+        val speechStyle = style ?: when (language) {
+            MapGuideLanguage.KURDISH -> "warm, clear Central Kurdish Sorani navigation and travel guide"
+            MapGuideLanguage.ENGLISH -> "warm, clear English travel and GPS navigation guide"
+            MapGuideLanguage.ARABIC -> "warm, clear Modern Standard Arabic travel and navigation guide"
+        }
+        val aiLabel = when (language) {
+            MapGuideLanguage.KURDISH -> "دەنگی AI کوردی"
+            MapGuideLanguage.ENGLISH -> "AI Voice Guide"
+            MapGuideLanguage.ARABIC -> "الدليل الصوتي الذكي"
+        }
 
         stopPlaybackOnly()
         activeSpeakJob?.cancel()
@@ -142,33 +171,38 @@ class KurdishVoiceSpeaker(
                 isGenerating = true,
                 isSpeaking = false,
                 currentText = clean,
-                sourceLabel = "دەنگی AI کوردی",
+                sourceLabel = aiLabel,
                 errorMessage = null
             )
 
             try {
-                val cached = synchronized(audioCache) { audioCache[clean] }
-                val wavBytes = cached ?: synthesizeKurdishWavWithFailover(clean, style).also { bytes ->
-                    synchronized(audioCache) { audioCache[clean] = bytes }
+                val cacheKey = "${language.code}::$clean"
+                val cached = synchronized(audioCache) { audioCache[cacheKey] }
+                val wavBytes = cached ?: synthesizeWavWithFailover(clean, speechStyle).also { bytes ->
+                    synchronized(audioCache) { audioCache[cacheKey] = bytes }
                 }
-                playWavBytes(wavBytes, clean)
+                playWavBytes(wavBytes, clean, aiLabel, language)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Gemini Kurdish TTS failed, using local fallback: ${e.message}", e)
-                val spokeLocally = speakWithLocalTtsFallback(clean)
+                Log.w(TAG, "Gemini TTS failed (${language.code}), using local fallback: ${e.message}", e)
+                val spokeLocally = speakWithLocalTtsFallback(clean, language)
                 if (!spokeLocally) {
                     _state.value = _state.value.copy(
                         isGenerating = false,
                         isSpeaking = false,
-                        errorMessage = e.localizedMessage ?: "نەتوانرا دەنگەکە بخوێنرێتەوە"
+                        errorMessage = e.localizedMessage ?: when (language) {
+                            MapGuideLanguage.ENGLISH -> "Could not play voice guidance."
+                            MapGuideLanguage.ARABIC -> "تعذر تشغيل التوجيه الصوتي."
+                            MapGuideLanguage.KURDISH -> "نەتوانرا دەنگەکە بخوێنرێتەوە"
+                        }
                     )
                 }
             }
         }
     }
 
-    private suspend fun synthesizeKurdishWavWithFailover(text: String, style: String): ByteArray {
+    private suspend fun synthesizeWavWithFailover(text: String, style: String): ByteArray {
         val prompt = content {
             text(
                 text = text,
@@ -217,7 +251,6 @@ class KurdishVoiceSpeaker(
         ) {
             return rawBytes
         }
-        // Wrap raw 24kHz mono 16-bit PCM into a valid RIFF WAV container.
         val sampleRate = 24000
         val channels = 1
         val bitsPerSample = 16
@@ -253,7 +286,12 @@ class KurdishVoiceSpeaker(
         return header + rawBytes
     }
 
-    private suspend fun playWavBytes(wavBytes: ByteArray, spokenText: String) {
+    private suspend fun playWavBytes(
+        wavBytes: ByteArray,
+        spokenText: String,
+        sourceLabel: String,
+        language: MapGuideLanguage
+    ) {
         val tempFile = withContext(Dispatchers.IO) {
             File(context.cacheDir, "kurdish_guide_voice.wav").also { file ->
                 FileOutputStream(file).use { it.write(wavBytes) }
@@ -274,7 +312,7 @@ class KurdishVoiceSpeaker(
                         isGenerating = false,
                         isSpeaking = true,
                         currentText = spokenText,
-                        sourceLabel = "دەنگی AI کوردی"
+                        sourceLabel = sourceLabel
                     )
                     mp.start()
                 }
@@ -286,7 +324,7 @@ class KurdishVoiceSpeaker(
                 setOnErrorListener { mp, _, _ ->
                     mp.release()
                     if (mediaPlayer === mp) mediaPlayer = null
-                    speakWithLocalTtsFallback(spokenText)
+                    speakWithLocalTtsFallback(spokenText, language)
                     true
                 }
                 prepareAsync()
@@ -295,13 +333,20 @@ class KurdishVoiceSpeaker(
         }
     }
 
-    private fun speakWithLocalTtsFallback(text: String): Boolean {
+    private fun speakWithLocalTtsFallback(text: String, language: MapGuideLanguage): Boolean {
         val tts = localTts ?: return false
+        if (!localTtsReady) return false
+        applyLocaleForLanguage(language)
+        val localLabel = when (language) {
+            MapGuideLanguage.KURDISH -> "دەنگی ئامێر"
+            MapGuideLanguage.ENGLISH -> "Device Voice"
+            MapGuideLanguage.ARABIC -> "صوت الجهاز"
+        }
         _state.value = _state.value.copy(
             isGenerating = false,
             isSpeaking = true,
             currentText = text,
-            sourceLabel = "دەنگی ئامێر"
+            sourceLabel = localLabel
         )
         val result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "halabja_${System.currentTimeMillis()}")
         if (result == TextToSpeech.ERROR) {

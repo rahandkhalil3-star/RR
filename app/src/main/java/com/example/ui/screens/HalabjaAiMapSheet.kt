@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -29,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Directions
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AssistChip
@@ -36,6 +35,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,8 +61,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.AiGuideUiState
 import com.example.data.remote.AiMapMessage
+import com.example.model.MapGuideLanguage
 import com.example.model.TouristPlace
 import com.example.ui.theme.HawramanGold
+import com.example.ui.theme.PomegranateCrimson
 import com.example.util.KurdishVoiceUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -71,8 +74,13 @@ fun HalabjaAiMapSheet(
     aiState: AiGuideUiState,
     aiErrorMessage: String?,
     voiceState: KurdishVoiceUiState,
+    selectedLanguage: MapGuideLanguage,
+    isRecordingVoice: Boolean,
+    isProcessingVoice: Boolean,
     allPlaces: List<TouristPlace>,
     selectedPlace: TouristPlace?,
+    onSelectLanguage: (MapGuideLanguage) -> Unit,
+    onToggleVoiceCommand: () -> Unit,
     onDismiss: () -> Unit,
     onSendPrompt: (String, Boolean) -> Unit,
     onSpeakText: (String) -> Unit,
@@ -98,7 +106,7 @@ fun HalabjaAiMapSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.84f)
+                .fillMaxHeight(0.86f)
                 .navigationBarsPadding()
                 .imePadding()
         ) {
@@ -122,7 +130,7 @@ fun HalabjaAiMapSheet(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = "یاریدەدەری AI",
+                                contentDescription = "AI Assistant",
                                 tint = HawramanGold,
                                 modifier = Modifier.size(22.dp)
                             )
@@ -131,13 +139,27 @@ fun HalabjaAiMapSheet(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "یاریدەدەری زیرەکی نەخشە (AI)",
+                            text = when (selectedLanguage) {
+                                MapGuideLanguage.KURDISH -> "یاریدەدەری زیرەکی نەخشە (AI)"
+                                MapGuideLanguage.ENGLISH -> "Smart Map AI Assistant"
+                                MapGuideLanguage.ARABIC -> "مساعد الخريطة الذكي (AI)"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = selectedPlace?.let { "تایبەت بە: ${it.nameKu}" } ?: "ڕێبەری دەنگی و گەشتیاریی هەڵەبجە",
+                            text = selectedPlace?.let {
+                                when (selectedLanguage) {
+                                    MapGuideLanguage.KURDISH -> "تایبەت بە: ${it.nameKu}"
+                                    MapGuideLanguage.ENGLISH -> "Selected: ${it.nameKu}"
+                                    MapGuideLanguage.ARABIC -> "الوجهة المختارة: ${it.nameKu}"
+                                }
+                            } ?: when (selectedLanguage) {
+                                MapGuideLanguage.KURDISH -> "قسە بکە یان بنووسە بۆ دیاریکردنی ڕێگا"
+                                MapGuideLanguage.ENGLISH -> "Speak or type to navigate anywhere in Halabja"
+                                MapGuideLanguage.ARABIC -> "تحدث أو اكتب لتحديد المسار في حلبجة"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -146,7 +168,11 @@ fun HalabjaAiMapSheet(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "خوێندنەوە",
+                        text = when (selectedLanguage) {
+                            MapGuideLanguage.KURDISH -> "دەنگ"
+                            MapGuideLanguage.ENGLISH -> "Voice"
+                            MapGuideLanguage.ARABIC -> "صوت"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -156,8 +182,29 @@ fun HalabjaAiMapSheet(
                         onCheckedChange = { autoSpeakAi = it }
                     )
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "داخستن")
+                        Icon(Icons.Default.Close, contentDescription = "Close")
                     }
+                }
+            }
+
+            // Language selector inside AI Sheet
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MapGuideLanguage.entries.forEach { lang ->
+                    FilterChip(
+                        selected = selectedLanguage == lang,
+                        onClick = { onSelectLanguage(lang) },
+                        label = { Text(lang.nativeLabel, fontWeight = FontWeight.SemiBold) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = Color.White
+                        )
+                    )
                 }
             }
 
@@ -178,7 +225,46 @@ fun HalabjaAiMapSheet(
                 }
             }
 
-            // Quick Kurdish Prompts
+            if (isRecordingVoice || isProcessingVoice) {
+                Surface(
+                    color = if (isRecordingVoice) PomegranateCrimson.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = if (isRecordingVoice) PomegranateCrimson else MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isRecordingVoice) {
+                                when (selectedLanguage) {
+                                    MapGuideLanguage.KURDISH -> "گوێ دەگرم... بڵێ ئەچم بۆ کوێ (کرتە لە وەستان بکە)"
+                                    MapGuideLanguage.ENGLISH -> "Listening... Say your destination (tap Stop when done)"
+                                    MapGuideLanguage.ARABIC -> "أستمع الآن... قل إلى أين تريد الذهاب"
+                                }
+                            } else {
+                                when (selectedLanguage) {
+                                    MapGuideLanguage.KURDISH -> "AI دەنگەکەت دەناسێتەوە و هێڵی ڕێگا دەکێشێت..."
+                                    MapGuideLanguage.ENGLISH -> "AI is identifying your destination and building route..."
+                                    MapGuideLanguage.ARABIC -> "يتعرف الذكاء الاصطناعي على وجهتك ويرسم المسار..."
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            // Quick Localized Prompts
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -186,13 +272,31 @@ fun HalabjaAiMapSheet(
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val quickPrompts = buildList {
-                    add("نزیکترین شوێنی گەشتیاری لە شوێنەکەمەوە کامەیە؟")
-                    if (selectedPlace != null) {
-                        add("ڕێنمایی تەواوم بدەرێ بۆ چوون بۆ ${selectedPlace.nameKu}")
+                val quickPrompts = when (selectedLanguage) {
+                    MapGuideLanguage.KURDISH -> buildList {
+                        add("نزیکترین شوێنی گەشتیاری لە شوێنەکەمەوە کامەیە؟")
+                        if (selectedPlace != null) {
+                            add("ڕێنمایی تەواوم بدەرێ بۆ چوون بۆ ${selectedPlace.nameKu}")
+                        }
+                        add("پلانی گەشتێکی ١ ڕۆژەم بۆ هەورامان و ئەحمەدئاوا بۆ دابنێ")
+                        add("نەوڕۆڵی و شاخی باڵامبۆ لە کوێن؟")
                     }
-                    add("پلانی گەشتێکی ١ ڕۆژەم بۆ هەورامان و ئەحمەدئاوا بۆ دابنێ")
-                    add("باشترین شوێن بۆ ئەم کاتە کامەیە؟")
+                    MapGuideLanguage.ENGLISH -> buildList {
+                        add("What is the closest tourist place to me?")
+                        if (selectedPlace != null) {
+                            add("Give me full travel directions to ${selectedPlace.nameKu}")
+                        }
+                        add("Plan a 1-day trip to Hawraman, Tawela & Ahmad Awa")
+                        add("Tell me about Nawroli and Mount Balambo")
+                    }
+                    MapGuideLanguage.ARABIC -> buildList {
+                        add("ما هو أقرب معلم سياحي من موقعي الآن؟")
+                        if (selectedPlace != null) {
+                            add("أعطني إرشادات الوصول إلى ${selectedPlace.nameKu}")
+                        }
+                        add("خطط لي رحلة ليوم واحد في هورامان وأحمد آوا")
+                        add("أخبرني عن منطقة نورولي وجبل بالامبو")
+                    }
                 }
                 quickPrompts.forEach { q ->
                     AssistChip(
@@ -221,6 +325,7 @@ fun HalabjaAiMapSheet(
                 items(messages, key = { it.id }) { msg ->
                     AiMessageBubble(
                         message = msg,
+                        selectedLanguage = selectedLanguage,
                         allPlaces = allPlaces,
                         voiceState = voiceState,
                         onSpeakText = onSpeakText,
@@ -233,7 +338,7 @@ fun HalabjaAiMapSheet(
                 }
             }
 
-            // Input Row
+            // Input Row with Voice Mic + Text + Send
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -241,16 +346,51 @@ fun HalabjaAiMapSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (isRecordingVoice) PomegranateCrimson else HawramanGold,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = !isProcessingVoice) { onToggleVoiceCommand() }
+                        .testTag("ai_map_voice_mic_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isProcessingVoice) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = Color(0xFF191D1A)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isRecordingVoice) Icons.Default.Stop else Icons.Default.Mic,
+                                contentDescription = "Voice Input",
+                                tint = if (isRecordingVoice) Color.White else Color(0xFF191D1A)
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
-                    placeholder = { Text("پرسیارێک بە کوردی بکە دەربارەی هەڵەبجە...") },
+                    placeholder = {
+                        Text(
+                            when (selectedLanguage) {
+                                MapGuideLanguage.KURDISH -> "پرسیار بکە یان ناوی شوێنێک بنووسە..."
+                                MapGuideLanguage.ENGLISH -> "Ask AI or type a Halabja place..."
+                                MapGuideLanguage.ARABIC -> "اسأل أو اكتب اسم المكان..."
+                            }
+                        )
+                    },
                     shape = RoundedCornerShape(18.dp),
                     maxLines = 3,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("ai_map_prompt_input")
                 )
+
                 val busy = aiState is AiGuideUiState.Loading || aiState is AiGuideUiState.Streaming
                 Surface(
                     shape = CircleShape,
@@ -274,7 +414,7 @@ fun HalabjaAiMapSheet(
                         } else {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "ناردن",
+                                contentDescription = "Send",
                                 tint = Color.White
                             )
                         }
@@ -288,6 +428,7 @@ fun HalabjaAiMapSheet(
 @Composable
 private fun AiMessageBubble(
     message: AiMapMessage,
+    selectedLanguage: MapGuideLanguage,
     allPlaces: List<TouristPlace>,
     voiceState: KurdishVoiceUiState,
     onSpeakText: (String) -> Unit,
@@ -329,7 +470,11 @@ private fun AiMessageBubble(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "بیر دەکاتەوە و ڕێنمایی ئامادە دەکات...",
+                            text = when (selectedLanguage) {
+                                MapGuideLanguage.KURDISH -> "بیر دەکاتەوە و ڕێنمایی ئامادە دەکات..."
+                                MapGuideLanguage.ENGLISH -> "Preparing AI travel guidance..."
+                                MapGuideLanguage.ARABIC -> "جاري إعداد إرشادات الرحلة..."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -363,13 +508,25 @@ private fun AiMessageBubble(
                             ) {
                                 Icon(
                                     imageVector = if (isPlayingThis) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
-                                    contentDescription = "خوێندنەوە بە کوردی",
+                                    contentDescription = "Listen",
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = if (isPlayingThis) "وەستان" else "گوێگرتن بە کوردی",
+                                    text = if (isPlayingThis) {
+                                        when (selectedLanguage) {
+                                            MapGuideLanguage.KURDISH -> "وەستان"
+                                            MapGuideLanguage.ENGLISH -> "Stop"
+                                            MapGuideLanguage.ARABIC -> "إيقاف"
+                                        }
+                                    } else {
+                                        when (selectedLanguage) {
+                                            MapGuideLanguage.KURDISH -> "گوێگرتن بە کوردی"
+                                            MapGuideLanguage.ENGLISH -> "Listen"
+                                            MapGuideLanguage.ARABIC -> "استماع"
+                                        }
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -414,7 +571,11 @@ private fun AiMessageBubble(
                                         )
                                         Spacer(modifier = Modifier.width(3.dp))
                                         Text(
-                                            text = "ڕێگا بۆ ${place.nameKu}",
+                                            text = when (selectedLanguage) {
+                                                MapGuideLanguage.KURDISH -> "ڕێگا بۆ ${place.nameKu}"
+                                                MapGuideLanguage.ENGLISH -> "Route to ${place.nameKu}"
+                                                MapGuideLanguage.ARABIC -> "المسار إلى ${place.nameKu}"
+                                            },
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.onSecondaryContainer
                                         )
@@ -428,3 +589,4 @@ private fun AiMessageBubble(
         }
     }
 }
+

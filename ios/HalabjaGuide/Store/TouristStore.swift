@@ -177,17 +177,30 @@ final class TouristStore: ObservableObject {
                 session: currentSession,
                 includeHiddenForStaff: staffFlag
             )
+            let enrichedRemote = remote.map { HalabjaTouristData.enrichWithBundledGallery($0) }
             if staffFlag {
-                adminAllPlaces = remote
-                let publishedOnly = remote.filter { $0.published }
-                allPlaces = publishedOnly.isEmpty ? HalabjaTouristData.allPlaces : publishedOnly
+                adminAllPlaces = enrichedRemote
+                let publishedOnly = enrichedRemote.filter { $0.published }
+                if publishedOnly.isEmpty {
+                    allPlaces = HalabjaTouristData.allPlaces
+                } else {
+                    let existingIds = Set(publishedOnly.map { $0.id })
+                    let missing = HalabjaTouristData.allPlaces.filter { !existingIds.contains($0.id) }
+                    allPlaces = publishedOnly + missing
+                }
                 if remote.isEmpty && !hasAutoSeeded && adminFlag {
                     hasAutoSeeded = true
                     await seedDefaultPlaces(overwriteExisting: false)
                 }
             } else {
                 adminAllPlaces = []
-                allPlaces = remote.isEmpty ? HalabjaTouristData.allPlaces : remote
+                if enrichedRemote.isEmpty {
+                    allPlaces = HalabjaTouristData.allPlaces
+                } else {
+                    let existingIds = Set(enrichedRemote.map { $0.id })
+                    let missing = HalabjaTouristData.allPlaces.filter { !existingIds.contains($0.id) }
+                    allPlaces = enrichedRemote + missing
+                }
             }
 
             let pubRegs = await firebase.fetchRegions(session: currentSession, includeHiddenForStaff: false)
@@ -283,7 +296,7 @@ final class TouristStore: ObservableObject {
             try? await firebase.seedMissingRegionsIfNeeded(session: currentSession)
             statusMessage = count > 0
                 ? "\(count) شوێنی بنەڕەتی نێردرا بۆ فایەربەیس"
-                : "هەموو ٢٤ شوێنەکە و بەشەکان لە فایەربەیسدا هەن"
+                : "هەموو ٣١ شوێنەکە و بەشەکان لە فایەربەیسدا هەن"
             await refreshFromFirebase()
         } catch {
             errorMessage = error.localizedDescription
