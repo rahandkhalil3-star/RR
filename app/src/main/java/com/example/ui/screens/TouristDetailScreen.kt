@@ -69,12 +69,20 @@ import com.example.ui.components.PlaceBannerImage
 import com.example.ui.theme.HawramanGold
 import com.example.ui.theme.PomegranateCrimson
 
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Stop
+
 @Composable
 fun TouristDetailScreen(
     place: TouristPlace,
     regionTitle: String,
     userState: PlaceUserState?,
+    isSpeaking: Boolean = false,
+    isGeneratingVoice: Boolean = false,
     onBack: () -> Unit,
+    onOpenInAppMap: () -> Unit,
+    onSpeakPlaceGuide: () -> Unit,
+    onStopSpeaking: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleVisited: () -> Unit,
     onSaveNote: (String) -> Unit
@@ -260,6 +268,28 @@ fun TouristDetailScreen(
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { if (isSpeaking) onStopSpeaking() else onSpeakPlaceGuide() },
+                            enabled = !isGeneratingVoice,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("detail_speak_kurdish_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isSpeaking) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    isGeneratingVoice -> "دەنگی کوردی ئامادە دەکرێت..."
+                                    isSpeaking -> "وەستاندنی دەنگی کوردی"
+                                    else -> "گوێگرتن لە ڕێنمایی بە کوردی (AI)"
+                                },
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                     }
                 }
             }
@@ -340,21 +370,7 @@ fun TouristDetailScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
-                    onClick = {
-                        val geoUri = Uri.parse(
-                            "geo:${place.latitude},${place.longitude}?q=${place.latitude},${place.longitude}(${Uri.encode(place.nameKu)})"
-                        )
-                        val mapIntent = Intent(Intent.ACTION_VIEW, geoUri)
-                        try {
-                            context.startActivity(mapIntent)
-                        } catch (_: Exception) {
-                            Toast.makeText(
-                                context,
-                                "ئەپی نەخشە لەسەر ئامێرەکە نەدۆزرایەوە",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    },
+                    onClick = onOpenInAppMap,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -363,7 +379,7 @@ fun TouristDetailScreen(
                 ) {
                     Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("پیشاندان لە نەخشە", style = MaterialTheme.typography.labelLarge)
+                    Text("نەخشە و ڕێنمایی دەنگی", style = MaterialTheme.typography.labelLarge)
                 }
 
                 OutlinedButton(

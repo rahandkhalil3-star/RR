@@ -31,7 +31,9 @@
 	<key>FirebaseWebClientID</key>
 	<string>1070302002979-s9r9m1tkun3jf5jbqd6atpgvd8i6eflg.apps.googleusercontent.com</string>
 	<key>FirebaseIOSClientID</key>
-	<string></string>
+	<string>1070302002979-qa7c3oiubnkss0j6ujdejm5bno1qe56t.apps.googleusercontent.com</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>بۆ پیشاندانی شوێنەکەت لەسەر نەخشەی هەڵەبجە و ڕێنمایی ڕێگا</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -42,6 +44,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>halabjaguide</string>
+				<string>com.googleusercontent.apps.1070302002979-qa7c3oiubnkss0j6ujdejm5bno1qe56t</string>
 			</array>
 		</dict>
 	</array>

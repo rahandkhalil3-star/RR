@@ -15,10 +15,12 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -28,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -36,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -45,44 +49,36 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.remote.FirestoreTouristRepository
+import com.example.data.remote.HalabjaAiGuideRepository
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.authStateFlow
 import com.example.ui.auth.signOut
 import com.example.ui.screens.HalabjaGuideInfoScreen
+import com.example.ui.screens.HalabjaMapScreen
 import com.example.ui.screens.InAppAdminTabScreen
 import com.example.ui.screens.SavedPlacesScreen
 import com.example.ui.screens.TouristDetailScreen
 import com.example.ui.screens.TouristExploreScreen
 import com.example.ui.theme.HalabjaQuestTheme
+import com.example.ui.viewmodel.HalabjaMapViewModel
 import com.example.ui.viewmodel.TouristTab
 import com.example.ui.viewmodel.TouristViewModel
+import com.example.util.KurdishVoiceSpeaker
+import com.example.util.configureAppCheck
 import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
-import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ensureFirebaseInitialized()
+        // Must configure Firebase + App Check with launch intent before Compose UI or ViewModels.
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             HalabjaQuestTheme {
                 HalabjaAppRoot()
             }
-        }
-    }
-
-    private fun ensureFirebaseInitialized() {
-        if (FirebaseApp.getApps(this).isEmpty()) {
-            val options = FirebaseOptions.Builder()
-                .setApiKey(getString(R.string.fallback_firebase_api_key))
-                .setApplicationId(getString(R.string.fallback_firebase_app_id))
-                .setProjectId(getString(R.string.fallback_firebase_project_id))
-                .setStorageBucket(getString(R.string.fallback_firebase_storage_bucket))
-                .build()
-            FirebaseApp.initializeApp(this, options)
         }
     }
 }
@@ -118,10 +114,28 @@ fun HalabjaAppRoot() {
                         }
                     }
                 )
+                val mapViewModel: HalabjaMapViewModel = viewModel(
+                    key = "map_${user.uid}",
+                    factory = viewModelFactory {
+                        initializer {
+                            HalabjaMapViewModel(HalabjaAiGuideRepository())
+                        }
+                    }
+                )
+                val voiceSpeaker = remember(context, user.uid) {
+                    KurdishVoiceSpeaker(context.applicationContext, scope)
+                }
+                DisposableEffect(voiceSpeaker) {
+                    onDispose { voiceSpeaker.release() }
+                }
+
                 HalabjaTouristApp(
                     viewModel = viewModel,
+                    mapViewModel = mapViewModel,
+                    voiceSpeaker = voiceSpeaker,
                     userEmail = user.email,
                     onSignOut = {
+                        voiceSpeaker.stop()
                         signOut(credentialManager = credentialManager, scope = scope)
                     }
                 )
@@ -133,10 +147,14 @@ fun HalabjaAppRoot() {
 @Composable
 fun HalabjaTouristApp(
     viewModel: TouristViewModel,
+    mapViewModel: HalabjaMapViewModel,
+    voiceSpeaker: KurdishVoiceSpeaker,
     userEmail: String?,
     onSignOut: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val mapState by mapViewModel.uiState.collectAsStateWithLifecycle()
+    val voiceState by voiceSpeaker.state.collectAsStateWithLifecycle()
 
     val selectedPlace = uiState.selectedPlace
     if (selectedPlace != null) {
@@ -144,7 +162,23 @@ fun HalabjaTouristApp(
             place = selectedPlace,
             regionTitle = uiState.regionTitle(selectedPlace.region),
             userState = uiState.userStates[selectedPlace.id],
+            isSpeaking = voiceState.isSpeaking,
+            isGeneratingVoice = voiceState.isGenerating || mapState.isAiNarrationLoading,
             onBack = viewModel::closePlaceDetail,
+            onOpenInAppMap = {
+                viewModel.closePlaceDetail()
+                viewModel.selectTab(TouristTab.MAP)
+                mapViewModel.selectPlace(
+                    place = selectedPlace,
+                    buildRouteImmediately = true,
+                    autoSpeakStep = true,
+                    voiceSpeaker = voiceSpeaker
+                )
+            },
+            onSpeakPlaceGuide = {
+                mapViewModel.speakAiBriefingForPlace(selectedPlace, voiceSpeaker)
+            },
+            onStopSpeaking = { voiceSpeaker.stop() },
             onToggleFavorite = { viewModel.toggleFavorite(selectedPlace.id) },
             onToggleVisited = { viewModel.toggleVisited(selectedPlace.id) },
             onSaveNote = { note -> viewModel.savePersonalNote(selectedPlace.id, note) }
@@ -165,8 +199,20 @@ fun HalabjaTouristApp(
                             contentDescription = "شوێنەکان"
                         )
                     },
-                    label = { Text("شوێنەکان") },
+                    label = { Text("شوێنەکان", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("nav_places_tab")
+                )
+                NavigationBarItem(
+                    selected = uiState.activeTab == TouristTab.MAP,
+                    onClick = { viewModel.selectTab(TouristTab.MAP) },
+                    icon = {
+                        Icon(
+                            imageVector = if (uiState.activeTab == TouristTab.MAP) Icons.Filled.Map else Icons.Outlined.Map,
+                            contentDescription = "نەخشە"
+                        )
+                    },
+                    label = { Text("نەخشە", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier.testTag("nav_map_tab")
                 )
                 NavigationBarItem(
                     selected = uiState.activeTab == TouristTab.SAVED,
@@ -177,7 +223,7 @@ fun HalabjaTouristApp(
                             contentDescription = "دڵخوازەکان"
                         )
                     },
-                    label = { Text("دڵخوازەکان") },
+                    label = { Text("دڵخواز", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("nav_saved_tab")
                 )
                 NavigationBarItem(
@@ -189,7 +235,7 @@ fun HalabjaTouristApp(
                             contentDescription = "ڕێبەری هەڵەبجە"
                         )
                     },
-                    label = { Text("ڕێبەری هەڵەبجە") },
+                    label = { Text("ڕێبەر", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("nav_guide_tab")
                 )
                 if (uiState.isStaff) {
@@ -203,7 +249,7 @@ fun HalabjaTouristApp(
                                 contentDescription = tabTitle
                             )
                         },
-                        label = { Text(tabTitle) },
+                        label = { Text(tabTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         modifier = Modifier.testTag("nav_admin_tab")
                     )
                 }
@@ -243,7 +289,16 @@ fun HalabjaTouristApp(
                         onRegionSelect = viewModel::selectRegion,
                         onPlaceClick = viewModel::openPlaceDetail,
                         onToggleFavorite = viewModel::toggleFavorite,
-                        onOpenGuide = { viewModel.selectTab(TouristTab.GUIDE) }
+                        onOpenGuide = { viewModel.selectTab(TouristTab.GUIDE) },
+                        onOpenMap = { viewModel.selectTab(TouristTab.MAP) }
+                    )
+                    TouristTab.MAP -> HalabjaMapScreen(
+                        allPlaces = uiState.allPlaces,
+                        regions = uiState.publishedRegions,
+                        regionTitleLookup = uiState::regionTitle,
+                        mapViewModel = mapViewModel,
+                        voiceSpeaker = voiceSpeaker,
+                        onOpenPlaceDetail = viewModel::openPlaceDetail
                     )
                     TouristTab.SAVED -> SavedPlacesScreen(
                         favoritePlaces = uiState.favoritePlaces,

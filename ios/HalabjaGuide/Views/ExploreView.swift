@@ -3,6 +3,7 @@ import SwiftUI
 struct ExploreView: View {
     @EnvironmentObject private var store: TouristStore
     let onOpenGuide: () -> Void
+    var onOpenMap: (() -> Void)? = nil
 
     var body: some View {
         NavigationStack {
@@ -11,6 +12,37 @@ struct ExploreView: View {
                     heroBanner
 
                     searchBar
+
+                    if let onOpenMap {
+                        Button(action: onOpenMap) {
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    Circle()
+                                        .fill(HalabjaTheme.emerald)
+                                        .frame(width: 42, height: 42)
+                                    Image(systemName: "map.fill")
+                                        .foregroundColor(HalabjaTheme.gold)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("نەخشەی تایبەتی هەڵەبجە")
+                                        .font(.subheadline.bold())
+                                        .foregroundColor(HalabjaTheme.emerald)
+                                    Text("بینینی شوێنەکان، ڕێگاکان و ڕێنمایی لە ناو ئەپەکەدا")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.left")
+                                    .font(.caption.bold())
+                                    .foregroundColor(HalabjaTheme.emerald)
+                            }
+                            .padding(12)
+                            .background(HalabjaTheme.emerald.opacity(0.10))
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .padding(.horizontal, 16)
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     regionChips
 

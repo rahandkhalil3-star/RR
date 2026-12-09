@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 
 enum class TouristTab {
     PLACES,
+    MAP,
     SAVED,
     GUIDE,
     ADMIN

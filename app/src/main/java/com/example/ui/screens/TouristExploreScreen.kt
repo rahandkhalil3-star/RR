@@ -63,6 +63,9 @@ import com.example.ui.components.PlaceBannerImage
 import com.example.ui.theme.HawramanGold
 import com.example.ui.theme.PomegranateCrimson
 
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Map
+
 @Composable
 fun TouristExploreScreen(
     allPlacesCount: Int,
@@ -78,6 +81,7 @@ fun TouristExploreScreen(
     onPlaceClick: (TouristPlace) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onOpenGuide: () -> Unit,
+    onOpenMap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -127,6 +131,60 @@ fun TouristExploreScreen(
                     .padding(horizontal = 16.dp)
                     .testTag("tourist_search_input")
             )
+        }
+
+        // Built-in Kurdish AI Map Banner Card
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clickable(onClick = onOpenMap)
+                    .testTag("explore_open_ai_map_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Map,
+                                contentDescription = "نەخشەی هەڵەبجە",
+                                tint = HawramanGold,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "نەخشەی تایبەتی هەڵەبجە + AI کوردی",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "ڕێنمایی ڕێگا بە دەنگی کوردی و یاریدەدەری زیرەک لە ناو ئەپەکەدا",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = HawramanGold
+                    )
+                }
+            }
         }
 
         // Region Filter Chips

@@ -13,30 +13,44 @@ struct HalabjaGuideApp: App {
                     AuthView()
                 } else {
                     TabView(selection: $selectedTab) {
-                        ExploreView(onOpenGuide: { selectedTab = 2 })
+                        ExploreView(
+                            onOpenGuide: { selectedTab = 2 },
+                            onOpenMap: { selectedTab = 1 }
+                        )
                             .tabItem {
                                 Label("شوێنەکان", systemImage: "safari.fill")
                             }
                             .tag(0)
 
+                        HalabjaMapView()
+                            .tabItem {
+                                Label("نەخشە", systemImage: "map.fill")
+                            }
+                            .tag(1)
+
                         SavedPlacesView()
                             .tabItem {
                                 Label("دڵخوازەکان", systemImage: "heart.fill")
                             }
-                            .tag(1)
+                            .tag(2)
 
                         HalabjaGuideInfoView(totalPlaces: store.allPlaces.count)
                             .tabItem {
                                 Label("ڕێبەری هەڵەبجە", systemImage: "info.circle.fill")
                             }
-                            .tag(2)
+                            .tag(3)
 
                         if store.isStaff {
                             InAppAdminView()
                                 .tabItem {
                                     Label(store.isAdmin ? "ئەدمین" : "بەڕێوەبردن", systemImage: "slider.horizontal.3")
                                 }
-                                .tag(3)
+                                .tag(4)
+                        }
+                    }
+                    .onChange(of: store.mapFocusedPlace?.id) { newId in
+                        if newId != nil {
+                            selectedTab = 1
                         }
                     }
                     .tint(HalabjaTheme.emerald)

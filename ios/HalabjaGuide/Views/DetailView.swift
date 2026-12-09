@@ -87,9 +87,9 @@ struct DetailView: View {
                     // Map & Visited Actions
                     HStack(spacing: 10) {
                         Button {
-                            openInAppleMaps()
+                            store.mapFocusedPlace = place
                         } label: {
-                            Label("پیشاندان لە نەخشە", systemImage: "map.fill")
+                            Label("پیشاندان لە نەخشەی ئەپ", systemImage: "map.fill")
                                 .font(.subheadline.bold())
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 13)

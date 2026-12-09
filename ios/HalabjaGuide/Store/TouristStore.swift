@@ -4,6 +4,7 @@ import Combine
 @MainActor
 final class TouristStore: ObservableObject {
     @Published var session: AuthSession?
+    @Published var mapFocusedPlace: TouristPlace? = nil
     @Published var searchQuery: String = ""
     @Published var selectedRegion: TouristRegion? = nil
     @Published var allPlaces: [TouristPlace] = HalabjaTouristData.allPlaces
