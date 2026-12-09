@@ -1,0 +1,354 @@
+{
+  "entities": {
+    "TouristPlace": {
+      "title": "TouristPlace",
+      "description": "A tourist, natural, or historical destination in Halabja Province managed by Admin/Helpers and synced across Android and iOS.",
+      "type": "object",
+      "properties": {
+        "nameKu": {
+          "type": "string",
+          "description": "Kurdish display name of the place"
+        },
+        "subtitleKu": {
+          "type": "string",
+          "description": "Short Kurdish subtitle"
+        },
+        "region": {
+          "type": "string",
+          "enum": [
+            "HAWRAMAN",
+            "AHMADAWA_ZALM",
+            "CITY_HERITAGE",
+            "OLD_QUARTERS",
+            "MOUNTAINS_RESORTS",
+            "ORCHARDS_VILLAGES",
+            "SIRWAN_PLAIN"
+          ]
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "WATERFALL_SPRING",
+            "HERITAGE_MONUMENT",
+            "MOUNTAIN_RESORT",
+            "ORCHARD_NATURE",
+            "HISTORIC_QUARTER",
+            "MOSQUE_CULTURE"
+          ]
+        },
+        "bestSeasonKu": {
+          "type": "string"
+        },
+        "distanceFromCenterKu": {
+          "type": "string"
+        },
+        "latitude": {
+          "type": "number"
+        },
+        "longitude": {
+          "type": "number"
+        },
+        "featured": {
+          "type": "boolean"
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "descriptionKu": {
+          "type": "string"
+        },
+        "guideOverviewKu": {
+          "type": "string"
+        },
+        "highlightsKu": {
+          "type": "array"
+        },
+        "visitorTipsKu": {
+          "type": "string"
+        },
+        "bannerKey": {
+          "type": "string"
+        },
+        "customImageBase64": {
+          "type": "string",
+          "description": "Optional compressed JPEG Base64 string uploaded from device gallery"
+        },
+        "customImageUrl": {
+          "type": "string",
+          "description": "Optional external HTTPS image URL"
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "updatedBy": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "nameKu",
+        "subtitleKu",
+        "region",
+        "category",
+        "bestSeasonKu",
+        "distanceFromCenterKu",
+        "latitude",
+        "longitude",
+        "featured",
+        "published",
+        "descriptionKu",
+        "guideOverviewKu",
+        "highlightsKu",
+        "visitorTipsKu",
+        "bannerKey",
+        "sortOrder",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TouristRegionConfig": {
+      "title": "TouristRegionConfig",
+      "description": "Editable section metadata (title, visibility, sortOrder) for each Halabja guide region.",
+      "type": "object",
+      "properties": {
+        "titleKu": {
+          "type": "string"
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "updatedBy": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "titleKu",
+        "published",
+        "sortOrder",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlaceUserState": {
+      "title": "PlaceUserState",
+      "description": "User-specific favorite, visited, and personal note state for a tourist place.",
+      "type": "object",
+      "properties": {
+        "favorite": {
+          "type": "boolean"
+        },
+        "visited": {
+          "type": "boolean"
+        },
+        "personalNote": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "favorite",
+        "visited",
+        "personalNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Directory of signed-in user accounts. Visible in full only to the bootstrapped Admin; role is promotable to HELPER by Admin.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "MEMBER",
+            "HELPER",
+            "ADMIN"
+          ]
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "provider",
+        "role",
+        "lastLoginAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HelperMember": {
+      "title": "HelperMember",
+      "description": "Authorized Helper account record granting content-management access without user directory access.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "addedBy": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "email",
+        "addedBy",
+        "createdAt"
+      ]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Authorized administrator account record.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "addedBy": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "email",
+        "addedBy",
+        "createdAt"
+      ]
+    },
+    "EmailRoleInvite": {
+      "title": "EmailRoleInvite",
+      "description": "Pre-assigned Gmail role granted by an Admin before or after the user signs in.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "HELPER",
+            "ADMIN"
+          ]
+        },
+        "addedBy": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "email",
+        "role",
+        "addedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/tourist_places/{placeId}": {
+      "schema": {
+        "$ref": "#/entities/TouristPlace"
+      },
+      "description": "Shared Halabja tourist destinations synced across Admin, Helper, and User apps."
+    },
+    "/tourist_regions/{regionId}": {
+      "schema": {
+        "$ref": "#/entities/TouristRegionConfig"
+      },
+      "description": "Editable section titles, order, and visibility."
+    },
+    "/users/{userId}/place_states/{placeId}": {
+      "schema": {
+        "$ref": "#/entities/PlaceUserState"
+      },
+      "description": "Private user favorites, visited flags, and personal travel notes."
+    },
+    "/user_accounts/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserAccount"
+      },
+      "description": "Signed-in user accounts directory. Listable only by Admins; Helpers cannot list accounts."
+    },
+    "/helpers/{helperUid}": {
+      "schema": {
+        "$ref": "#/entities/HelperMember"
+      },
+      "description": "Helper UIDs authorized to add/edit tourist_places and tourist_regions."
+    },
+    "/admins/{adminUid}": {
+      "schema": {
+        "$ref": "#/entities/AdminMember"
+      },
+      "description": "Authorized admin UIDs."
+    },
+    "/email_roles/{emailKey}": {
+      "schema": {
+        "$ref": "#/entities/EmailRoleInvite"
+      },
+      "description": "Pre-assigned roles keyed by lowercase Gmail address."
+    }
+  }
+}

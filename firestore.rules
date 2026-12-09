@@ -1,0 +1,365 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all unspecified paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Bootstrapped Admin check (verifies verified email to prevent spoofing; zero DB reads)
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in ['rahand.plus1@gmail.com', 'rahandkhalil53@gmail.com'];
+    }
+
+    // Full Admin = bootstrapped admin OR promoted admin via /admins/{uid}
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // Helper role check (granted by Admin via /helpers/{uid})
+    function isHelper() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/helpers/$(request.auth.uid));
+    }
+
+    // Staff = Admin or Helper (can manage places & sections, but ONLY Admin can view/manage users)
+    function isStaff() {
+      return isAdmin() || isHelper();
+    }
+
+    function isValidEmailKey(emailKey) {
+      return emailKey is string &&
+        emailKey.size() >= 3 &&
+        emailKey.size() <= 200 &&
+        emailKey == emailKey.lower();
+    }
+
+    function hasEmailInvite(expectedRole) {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/email_roles/$(request.auth.token.email.lower())) &&
+        get(/databases/$(database)/documents/email_roles/$(request.auth.token.email.lower())).data.role == expectedRole;
+    }
+
+    function isValidRegion(region) {
+      return region in [
+        'HAWRAMAN',
+        'AHMADAWA_ZALM',
+        'CITY_HERITAGE',
+        'OLD_QUARTERS',
+        'MOUNTAINS_RESORTS',
+        'ORCHARDS_VILLAGES',
+        'SIRWAN_PLAIN'
+      ];
+    }
+
+    function isValidCategory(category) {
+      return category in [
+        'WATERFALL_SPRING',
+        'HERITAGE_MONUMENT',
+        'MOUNTAIN_RESORT',
+        'ORCHARD_NATURE',
+        'HISTORIC_QUARTER',
+        'MOSQUE_CULTURE'
+      ];
+    }
+
+    function isValidBannerKey(key) {
+      return key in [
+        'img_hawraman_ahmadawa',
+        'img_halabja_monument',
+        'img_halabja_bazaar'
+      ];
+    }
+
+    function isValidOptionalCustomImage(data) {
+      return (!('customImageBase64' in data) || data.customImageBase64 == null ||
+          (data.customImageBase64 is string && data.customImageBase64.size() <= 550000)) &&
+        (!('customImageUrl' in data) || data.customImageUrl == null ||
+          (data.customImageUrl is string && data.customImageUrl.size() <= 1000 &&
+            (data.customImageUrl == '' || data.customImageUrl.matches('^https://.*'))));
+    }
+
+    function isValidTouristPlace(data) {
+      return data.nameKu is string && data.nameKu.size() >= 1 && data.nameKu.size() <= 120 &&
+        data.subtitleKu is string && data.subtitleKu.size() >= 1 && data.subtitleKu.size() <= 200 &&
+        data.region is string && isValidRegion(data.region) &&
+        data.category is string && isValidCategory(data.category) &&
+        data.bestSeasonKu is string && data.bestSeasonKu.size() >= 1 && data.bestSeasonKu.size() <= 100 &&
+        data.distanceFromCenterKu is string && data.distanceFromCenterKu.size() >= 1 && data.distanceFromCenterKu.size() <= 100 &&
+        data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
+        data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
+        data.featured is bool &&
+        data.published is bool &&
+        data.descriptionKu is string && data.descriptionKu.size() >= 1 && data.descriptionKu.size() <= 2000 &&
+        data.guideOverviewKu is string && data.guideOverviewKu.size() >= 1 && data.guideOverviewKu.size() <= 1000 &&
+        data.highlightsKu is list && data.highlightsKu.size() <= 10 &&
+        (data.highlightsKu.size() == 0 || data.highlightsKu[0] is string) &&
+        data.visitorTipsKu is string && data.visitorTipsKu.size() >= 1 && data.visitorTipsKu.size() <= 1000 &&
+        data.bannerKey is string && isValidBannerKey(data.bannerKey) &&
+        isValidOptionalCustomImage(data) &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTouristRegion(data) {
+      return data.titleKu is string && data.titleKu.size() >= 1 && data.titleKu.size() <= 120 &&
+        data.published is bool &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPlaceUserState(data) {
+      return data.favorite is bool &&
+        data.visited is bool &&
+        data.personalNote is string && data.personalNote.size() <= 1000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRole(role) {
+      return role in ['MEMBER', 'HELPER', 'ADMIN'];
+    }
+
+    function isValidUserAccount(data) {
+      return data.email is string && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.provider is string && data.provider.size() >= 1 && data.provider.size() <= 60 &&
+        data.role is string && isValidRole(data.role) &&
+        data.lastLoginAt is timestamp && data.lastLoginAt <= request.time &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRoleMember(data) {
+      return data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.addedBy is string && data.addedBy == request.auth.uid &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // Shared Tourist Places Catalog (Admin + Helpers can create/edit/delete; regular users read published)
+    match /tourist_places/{placeId} {
+      allow get: if isSignedIn() && isValidId(placeId) && (existing().published == true || isStaff());
+      allow list: if isSignedIn() && (existing().published == true || isStaff());
+
+      allow create: if isStaff() &&
+        isValidId(placeId) &&
+        incoming().keys().hasAll([
+          'nameKu', 'subtitleKu', 'region', 'category', 'bestSeasonKu',
+          'distanceFromCenterKu', 'latitude', 'longitude', 'featured',
+          'published', 'descriptionKu', 'guideOverviewKu', 'highlightsKu',
+          'visitorTipsKu', 'bannerKey', 'sortOrder', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'nameKu', 'subtitleKu', 'region', 'category', 'bestSeasonKu',
+          'distanceFromCenterKu', 'latitude', 'longitude', 'featured',
+          'published', 'descriptionKu', 'guideOverviewKu', 'highlightsKu',
+          'visitorTipsKu', 'bannerKey', 'customImageBase64', 'customImageUrl',
+          'sortOrder', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidTouristPlace(incoming());
+
+      allow update: if isStaff() &&
+        isValidId(placeId) &&
+        isValidTouristPlace(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'nameKu', 'subtitleKu', 'region', 'category', 'bestSeasonKu',
+          'distanceFromCenterKu', 'latitude', 'longitude', 'featured',
+          'published', 'descriptionKu', 'guideOverviewKu', 'highlightsKu',
+          'visitorTipsKu', 'bannerKey', 'customImageBase64', 'customImageUrl',
+          'sortOrder', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isStaff() && isValidId(placeId);
+    }
+
+    // Shared Editable Regions / Sections (Admin + Helpers can edit section names, sort order, visibility)
+    match /tourist_regions/{regionId} {
+      allow get: if isSignedIn() && isValidRegion(regionId) && (existing().published == true || isStaff());
+      allow list: if isSignedIn() && (existing().published == true || isStaff());
+
+      allow create: if isStaff() &&
+        isValidRegion(regionId) &&
+        incoming().keys().hasAll(['titleKu', 'published', 'sortOrder', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['titleKu', 'published', 'sortOrder', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        isValidTouristRegion(incoming());
+
+      allow update: if isStaff() &&
+        isValidRegion(regionId) &&
+        isValidTouristRegion(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['titleKu', 'published', 'sortOrder', 'updatedBy', 'updatedAt']);
+
+      allow delete: if isStaff() && isValidRegion(regionId);
+    }
+
+    // User-scoped favorites, visited marks, and personal notes
+    match /users/{userId}/place_states/{placeId} {
+      allow get: if isOwner(userId) && isValidId(placeId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(placeId) &&
+        incoming().keys().hasAll(['favorite', 'visited', 'personalNote', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['favorite', 'visited', 'personalNote', 'createdAt', 'updatedAt']) &&
+        isValidPlaceUserState(incoming());
+
+      allow update: if isOwner(userId) &&
+        isValidId(placeId) &&
+        isValidPlaceUserState(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['favorite', 'visited', 'personalNote', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(placeId);
+    }
+
+    // Signed-in User Accounts Directory
+    // ONLY Admins can list all user accounts & assign roles.
+    // Helpers CANNOT list or read other users' accounts!
+    match /user_accounts/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'email', 'displayName', 'provider', 'role', 'lastLoginAt', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'email', 'displayName', 'provider', 'role', 'lastLoginAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidUserAccount(incoming()) &&
+        (
+          incoming().role == 'MEMBER' ||
+          (isBootstrappedAdmin() && incoming().role == 'ADMIN') ||
+          (incoming().role in ['HELPER', 'ADMIN'] && hasEmailInvite(incoming().role))
+        );
+
+      allow update: if isValidId(userId) &&
+        isValidUserAccount(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (isOwner(userId) &&
+            (
+              incoming().role == existing().role ||
+              (isBootstrappedAdmin() && incoming().role == 'ADMIN') ||
+              (incoming().role in ['HELPER', 'ADMIN'] && hasEmailInvite(incoming().role))
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'email', 'displayName', 'provider', 'role', 'lastLoginAt', 'updatedAt'
+            ])) ||
+          (isAdmin() &&
+            !(existing().email.lower() in ['rahand.plus1@gmail.com', 'rahandkhalil53@gmail.com']) &&
+            incoming().role in ['MEMBER', 'HELPER', 'ADMIN'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Helpers registry (managed by Admins; owners may claim an Admin-issued email invite)
+    match /helpers/{helperUid} {
+      allow get: if isSignedIn() && isValidId(helperUid) && (request.auth.uid == helperUid || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(helperUid) &&
+        incoming().keys().hasAll(['email', 'addedBy', 'createdAt']) &&
+        incoming().keys().hasOnly(['email', 'addedBy', 'createdAt']) &&
+        (
+          (isAdmin() && isValidRoleMember(incoming())) ||
+          (isOwner(helperUid) &&
+            hasEmailInvite('HELPER') &&
+            incoming().email is string && incoming().email.size() >= 3 && incoming().email.size() <= 200 &&
+            incoming().addedBy is string && incoming().addedBy.size() >= 1 &&
+            incoming().createdAt is timestamp && incoming().createdAt <= request.time)
+        );
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(helperUid);
+    }
+
+    // Admins registry (managed by Admins; owners may claim an Admin-issued email invite)
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(adminUid) &&
+        incoming().keys().hasAll(['email', 'addedBy', 'createdAt']) &&
+        incoming().keys().hasOnly(['email', 'addedBy', 'createdAt']) &&
+        (
+          (isAdmin() && isValidRoleMember(incoming())) ||
+          (isOwner(adminUid) &&
+            hasEmailInvite('ADMIN') &&
+            incoming().email is string && incoming().email.size() >= 3 && incoming().email.size() <= 200 &&
+            incoming().addedBy is string && incoming().addedBy.size() >= 1 &&
+            incoming().createdAt is timestamp && incoming().createdAt <= request.time)
+        );
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    // Pre-assigned Gmail roles (managed exclusively by Admins)
+    match /email_roles/{emailKey} {
+      allow get: if isValidEmailKey(emailKey) &&
+        (isAdmin() ||
+          (isSignedIn() &&
+            request.auth.token.email_verified == true &&
+            request.auth.token.email is string &&
+            request.auth.token.email.lower() == emailKey));
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidEmailKey(emailKey) &&
+        incoming().keys().hasAll(['email', 'role', 'addedBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['email', 'role', 'addedBy', 'createdAt', 'updatedAt']) &&
+        incoming().email is string && incoming().email.lower() == emailKey &&
+        incoming().role in ['HELPER', 'ADMIN'] &&
+        incoming().addedBy == request.auth.uid &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isAdmin() &&
+        isValidEmailKey(emailKey) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().email == existing().email &&
+        incoming().role in ['HELPER', 'ADMIN'] &&
+        incoming().addedBy == request.auth.uid &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'addedBy', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidEmailKey(emailKey);
+    }
+  }
+}
