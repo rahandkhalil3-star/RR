@@ -81,8 +81,8 @@ enum HalabjaIOSRouteService {
         language: MapGuideLanguage
     ) async -> HalabjaIOSRouteInfo? {
         let urlString = String(
-            format: Locale(identifier: "en_US_POSIX"),
-            "https://router.project-osrm.org/route/v1/driving/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true",
+            format: "https://router.project-osrm.org/route/v1/driving/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true",
+            locale: Locale(identifier: "en_US_POSIX"),
             start.longitude, start.latitude, dest.longitude, dest.latitude
         )
         guard let url = URL(string: urlString) else { return nil }
@@ -103,7 +103,7 @@ enum HalabjaIOSRouteService {
                 return nil
             }
 
-            var coords: [CLLocationCoordinate2D] = rawCoords.compactMap { pair in
+            var coords: [CLLocationCoordinate2D] = rawCoords.compactMap { pair -> CLLocationCoordinate2D? in
                 guard pair.count >= 2 else { return nil }
                 return CLLocationCoordinate2D(latitude: pair[1], longitude: pair[0])
             }
@@ -120,9 +120,9 @@ enum HalabjaIOSRouteService {
                 for step in rawSteps {
                     let stepDist = (step["distance"] as? Double) ?? 0
                     let name = ((step["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    let maneuver = step["maneuver"] as? [String: Any]
-                    let mType = (maneuver?["type"] as? String) ?? ""
-                    let modifier = (maneuver?["modifier"] as? String) ?? ""
+                    let maneuver: [String: Any] = (step["maneuver"] as? [String: Any]) ?? [:]
+                    let mType: String = (maneuver["type"] as? String) ?? ""
+                    let modifier: String = (maneuver["modifier"] as? String) ?? ""
                     if mType != "arrive" && stepDist < 15 && steps.isEmpty == false { continue }
                     let formatted = formatStep(
                         type: mType,
@@ -749,7 +749,7 @@ enum HalabjaIOSAiService {
         let langPrompt = languageInstruction(language)
         let fullMessage = "\(langPrompt)\n\n\(contextText)\n\nTraveler question:\n\(prompt)"
 
-        var contents: [[String: Any]] = history.suffix(6).map { msg in
+        var contents: [[String: Any]] = history.suffix(6).map { msg -> [String: Any] in
             [
                 "role": msg.isUser ? "user" : "model",
                 "parts": [["text": msg.text]]
