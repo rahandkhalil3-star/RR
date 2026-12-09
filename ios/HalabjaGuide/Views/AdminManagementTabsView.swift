@@ -130,46 +130,77 @@ private struct AdminRegionEditorSheet: View {
 struct AdminUsersTabView: View {
     @EnvironmentObject private var store: TouristStore
     @State private var searchText: String = ""
+    @State private var showAssignEmailSheet = false
 
     private var filteredAccounts: [UserAccountRecord] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if q.isEmpty { return store.userAccounts }
         return store.userAccounts.filter {
             $0.email.localizedCaseInsensitiveContains(q) ||
-            $0.displayName.localizedCaseInsensitiveContains(q)
+            $0.displayName.localizedCaseInsensitiveContains(q) ||
+            $0.role.labelKu.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    private var pendingInvites: [EmailRoleInvite] {
+        let existingEmails = Set(store.userAccounts.map { $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return store.emailRoleInvites.filter { invite in
+            !existingEmails.contains(invite.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) &&
+            (q.isEmpty || invite.email.localizedCaseInsensitiveContains(q) || invite.role.labelKu.localizedCaseInsensitiveContains(q))
         }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 summaryChip(
-                    title: "کۆی ئەکاونتەکان",
+                    title: "ئەکاونتەکان",
                     value: "\(store.userAccounts.count)",
                     color: HalabjaTheme.emerald
                 )
                 summaryChip(
-                    title: "هێڵپەرەکان",
+                    title: "دەستکاریکەر",
                     value: "\(store.userAccounts.filter { $0.role == .helper }.count)",
                     color: HalabjaTheme.gold
+                )
+                summaryChip(
+                    title: "ئەدمین",
+                    value: "\(store.userAccounts.filter { $0.role == .admin }.count)",
+                    color: HalabjaTheme.crimson
                 )
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
 
+            Button {
+                showAssignEmailSheet = true
+            } label: {
+                Label("پێدانی ڕۆڵ بە جیمەیڵێک", systemImage: "person.badge.plus")
+                    .font(.subheadline.bold())
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(HalabjaTheme.crimson)
+                    .foregroundColor(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .disabled(store.isMutating)
+
             HStack {
                 Image(systemName: "magnifyingglass")
                     .foregroundColor(.secondary)
-                TextField("گەڕان بە ئیمەیڵ یان ناو...", text: $searchText)
+                TextField("گەڕان بە جیمەیڵ، ناو یان ڕۆڵ...", text: $searchText)
                     .textFieldStyle(.plain)
             }
             .padding(10)
             .background(Color(.secondarySystemGroupedBackground))
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
 
-            if filteredAccounts.isEmpty {
+            if filteredAccounts.isEmpty && pendingInvites.isEmpty {
                 Spacer()
                 Text("هێشتا هیچ ئەکاونتێک تۆمار نەکراوە.")
                     .font(.subheadline)
@@ -177,56 +208,87 @@ struct AdminUsersTabView: View {
                 Spacer()
             } else {
                 List {
-                    ForEach(filteredAccounts) { account in
-                        let isPrimaryAdmin = account.email.lowercased() == FirebaseConfig.adminEmail
-                        HStack(spacing: 12) {
-                            Circle()
-                                .fill(roleColor(account.role).opacity(0.16))
-                                .frame(width: 42, height: 42)
-                                .overlay(
-                                    Text(initials(for: account))
-                                        .font(.subheadline.bold())
-                                        .foregroundColor(roleColor(account.role))
-                                )
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(account.displayName.isEmpty ? account.email : account.displayName)
-                                    .font(.subheadline.bold())
-                                    .lineLimit(1)
-                                Text(account.email.isEmpty ? account.uid : account.email)
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-
-                                HStack(spacing: 6) {
-                                    Text(account.role.labelKu)
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 2)
-                                        .background(roleColor(account.role).opacity(0.16))
-                                        .foregroundColor(roleColor(account.role))
-                                        .clipShape(Capsule())
-
-                                    Text(account.provider.uppercased())
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
+                    if !pendingInvites.isEmpty {
+                        Section("جیمەیڵە چاوەڕوانکراوەکان (ڕۆڵی پێشوەختە)") {
+                            ForEach(pendingInvites) { invite in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(invite.email)
+                                            .font(.subheadline.bold())
+                                        Text("ڕۆڵی دیاریکراو: \(invite.role.labelKu) • چاوەڕێی چوونەژوورەوەیە")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    Button(role: .destructive) {
+                                        store.removeEmailRoleInvite(invite.email)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .foregroundColor(.red)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .disabled(store.isMutating)
                                 }
                             }
+                        }
+                    }
 
-                            Spacer()
+                    ForEach(filteredAccounts) { account in
+                        let isPrimaryAdmin = FirebaseConfig.isBootstrappedAdminEmail(account.email)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 12) {
+                                Circle()
+                                    .fill(roleColor(account.role).opacity(0.16))
+                                    .frame(width: 42, height: 42)
+                                    .overlay(
+                                        Text(initials(for: account))
+                                            .font(.subheadline.bold())
+                                            .foregroundColor(roleColor(account.role))
+                                    )
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(account.displayName.isEmpty ? account.email : account.displayName)
+                                        .font(.subheadline.bold())
+                                        .lineLimit(1)
+                                    Text(account.email.isEmpty ? account.uid : account.email)
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+
+                                    HStack(spacing: 6) {
+                                        Text(isPrimaryAdmin ? "ئەدمینی سەرەکی" : account.role.labelKu)
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 2)
+                                            .background(roleColor(account.role).opacity(0.16))
+                                            .foregroundColor(roleColor(account.role))
+                                            .clipShape(Capsule())
+
+                                        Text(account.provider.uppercased())
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
+                                Spacer()
+                            }
 
                             if !isPrimaryAdmin {
-                                Toggle(
-                                    "هێڵپەر",
-                                    isOn: Binding(
-                                        get: { account.role == .helper },
-                                        set: { newVal in
-                                            store.setUserHelperRole(account, makeHelper: newVal)
+                                Picker(
+                                    "ڕۆڵ",
+                                    selection: Binding(
+                                        get: { account.role },
+                                        set: { newRole in
+                                            if newRole != account.role {
+                                                store.setUserRole(account, newRole: newRole)
+                                            }
                                         }
                                     )
-                                )
-                                .labelsHidden()
-                                .tint(HalabjaTheme.emerald)
+                                ) {
+                                    Text("مێمبەر").tag(StaffRole.member)
+                                    Text("دەستکاریکەر").tag(StaffRole.helper)
+                                    Text("ئەدمین").tag(StaffRole.admin)
+                                }
+                                .pickerStyle(.segmented)
                                 .disabled(store.isMutating)
                             }
                         }
@@ -238,6 +300,10 @@ struct AdminUsersTabView: View {
                     await store.refreshFromFirebase()
                 }
             }
+        }
+        .sheet(isPresented: $showAssignEmailSheet) {
+            AssignRoleByEmailSheet()
+                .environmentObject(store)
         }
     }
 
@@ -267,5 +333,75 @@ struct AdminUsersTabView: View {
     private func initials(for account: UserAccountRecord) -> String {
         let base = account.displayName.isEmpty ? account.email : account.displayName
         return String(base.prefix(1)).uppercased()
+    }
+}
+
+private struct AssignRoleByEmailSheet: View {
+    @EnvironmentObject private var store: TouristStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var emailInput: String = ""
+    @State private var selectedRole: StaffRole = .helper
+    @State private var validationError: String? = nil
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let validationError {
+                    Text(validationError)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
+
+                Section("زانیاری ئەکاونت") {
+                    Text("ئیمەیڵی گووگڵ بنووسە و ڕۆڵەکەی دیاری بکە؛ ئەگەر هێشتا نەچووبێتە ژوورەوەش، لە یەکەم چوونەژوورەوەدا ڕۆڵەکەی چالاک دەبێت.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+
+                    TextField("جیمەیڵ (نموونە: name@gmail.com)", text: $emailInput)
+                        .keyboardType(.emailAddress)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+
+                    Picker("ڕۆڵ", selection: $selectedRole) {
+                        Text("دەستکاریکەر (هێڵپەر)").tag(StaffRole.helper)
+                        Text("ئەدمین").tag(StaffRole.admin)
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Section {
+                    Button {
+                        let clean = emailInput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        guard clean.count >= 5 && clean.contains("@") && clean.contains(".") else {
+                            validationError = "تکایە ناونیشانی جیمەیڵێکی دروست بنووسە"
+                            return
+                        }
+                        validationError = nil
+                        store.assignRoleByEmail(clean, role: selectedRole) {
+                            dismiss()
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text(store.isMutating ? "پاشەکەوت دەکرێت..." : "پێدانی ڕۆڵ")
+                                .font(.headline)
+                                .foregroundColor(.white)
+                            Spacer()
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    .listRowBackground(HalabjaTheme.crimson)
+                    .disabled(store.isMutating)
+                }
+            }
+            .navigationTitle("پێدانی ڕۆڵ بە جیمەیڵ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("داخستن") { dismiss() }
+                }
+            }
+        }
     }
 }

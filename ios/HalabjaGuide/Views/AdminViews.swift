@@ -53,7 +53,7 @@ struct InAppAdminView: View {
                         Text("شوێنەکان").tag(0)
                         Text("بەشەکان").tag(1)
                         if store.isAdmin {
-                            Text("بەکارهێنەران").tag(2)
+                            Text("ئەکاونتەکان (\(store.userAccounts.count))").tag(2)
                         }
                     }
                     .pickerStyle(.segmented)

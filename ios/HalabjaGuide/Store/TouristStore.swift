@@ -11,6 +11,8 @@ final class TouristStore: ObservableObject {
     @Published var publishedRegions: [EditableRegion] = EditableRegion.defaults
     @Published var staffRegions: [EditableRegion] = EditableRegion.defaults
     @Published var userAccounts: [UserAccountRecord] = []
+    @Published var emailRoleInvites: [EmailRoleInvite] = []
+    @Published var isPromotedAdmin: Bool = false
     @Published var isHelper: Bool = false
     @Published var userStates: [String: PlaceUserState] = [:]
     @Published var isSyncing: Bool = false
@@ -27,7 +29,7 @@ final class TouristStore: ObservableObject {
     private var hasSyncedAccount = false
 
     var isAdmin: Bool {
-        session?.isAdmin == true
+        (session?.isAdmin == true) || isPromotedAdmin
     }
 
     var isStaff: Bool {
@@ -85,8 +87,10 @@ final class TouristStore: ObservableObject {
         isGuestMode = false
         hasAutoSeeded = false
         hasSyncedAccount = false
+        isPromotedAdmin = false
         isHelper = false
         userAccounts = []
+        emailRoleInvites = []
         errorMessage = nil
         statusMessage = nil
         Task {
@@ -99,8 +103,10 @@ final class TouristStore: ObservableObject {
 
     func enterGuestMode() {
         isGuestMode = true
+        isPromotedAdmin = false
         isHelper = false
         userAccounts = []
+        emailRoleInvites = []
         allPlaces = HalabjaTouristData.allPlaces
         adminAllPlaces = []
         publishedRegions = EditableRegion.defaults
@@ -121,9 +127,11 @@ final class TouristStore: ObservableObject {
         firebase.saveSession(nil)
         session = nil
         isGuestMode = false
+        isPromotedAdmin = false
         isHelper = false
         adminAllPlaces = []
         userAccounts = []
+        emailRoleInvites = []
         userStates = [:]
         allPlaces = HalabjaTouristData.allPlaces
         publishedRegions = EditableRegion.defaults
@@ -156,9 +164,13 @@ final class TouristStore: ObservableObject {
                 hasSyncedAccount = true
             }
 
+            let promotedFlag = await firebase.checkIsPromotedAdmin(session: currentSession)
+            isPromotedAdmin = promotedFlag
+            let adminFlag = currentSession.isAdmin || promotedFlag
+
             let helperFlag = await firebase.checkIsHelper(session: currentSession)
             isHelper = helperFlag
-            let staffFlag = currentSession.isAdmin || helperFlag
+            let staffFlag = adminFlag || helperFlag
 
             let remote = try await firebase.fetchPlaces(
                 session: currentSession,
@@ -168,7 +180,7 @@ final class TouristStore: ObservableObject {
                 adminAllPlaces = remote
                 let publishedOnly = remote.filter { $0.published }
                 allPlaces = publishedOnly.isEmpty ? HalabjaTouristData.allPlaces : publishedOnly
-                if remote.isEmpty && !hasAutoSeeded && currentSession.isAdmin {
+                if remote.isEmpty && !hasAutoSeeded && adminFlag {
                     hasAutoSeeded = true
                     await seedDefaultPlaces(overwriteExisting: false)
                 }
@@ -185,12 +197,16 @@ final class TouristStore: ObservableObject {
                 staffRegions = EditableRegion.defaults
             }
 
-            if currentSession.isAdmin {
-                if let accounts = try? await firebase.fetchUserAccounts(session: currentSession) {
+            if adminFlag {
+                if let accounts = try? await firebase.fetchUserAccounts(session: currentSession, isAdmin: adminFlag) {
                     userAccounts = accounts
+                }
+                if let invites = try? await firebase.fetchEmailRoleInvites(session: currentSession, isAdmin: adminFlag) {
+                    emailRoleInvites = invites
                 }
             } else {
                 userAccounts = []
+                emailRoleInvites = []
             }
 
             let states = try await firebase.fetchUserStates(session: currentSession)
@@ -339,21 +355,64 @@ final class TouristStore: ObservableObject {
         }
     }
 
-    func setUserHelperRole(_ account: UserAccountRecord, makeHelper: Bool) {
-        guard let currentSession = session, currentSession.isAdmin else { return }
+    func setUserRole(_ account: UserAccountRecord, newRole: StaffRole) {
+        guard let currentSession = session, isAdmin else { return }
         Task {
             isMutating = true
             errorMessage = nil
             do {
-                try await firebase.setUserHelperRole(
+                try await firebase.setUserRole(
                     session: currentSession,
+                    isAdmin: isAdmin,
                     targetUid: account.uid,
                     targetEmail: account.email,
-                    makeHelper: makeHelper
+                    newRole: newRole
                 )
-                statusMessage = makeHelper
-                    ? "«\(account.email)» کرا بە هێڵپەر"
-                    : "«\(account.email)» گەڕێندرایەوە بۆ مێمبەر"
+                statusMessage = "ڕۆڵی «\(account.email)» گۆڕدرا بۆ \(newRole.labelKu)"
+                await refreshFromFirebase()
+                isMutating = false
+            } catch {
+                isMutating = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func assignRoleByEmail(_ rawEmail: String, role: StaffRole, completion: @escaping () -> Void) {
+        guard let currentSession = session, isAdmin else { return }
+        Task {
+            isMutating = true
+            errorMessage = nil
+            do {
+                try await firebase.assignRoleByEmail(
+                    session: currentSession,
+                    isAdmin: isAdmin,
+                    rawEmail: rawEmail,
+                    role: role
+                )
+                statusMessage = "ڕۆڵی \(role.labelKu) درا بە «\(rawEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())»"
+                await refreshFromFirebase()
+                isMutating = false
+                completion()
+            } catch {
+                isMutating = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func removeEmailRoleInvite(_ emailKey: String) {
+        guard let currentSession = session, isAdmin else { return }
+        Task {
+            isMutating = true
+            errorMessage = nil
+            do {
+                try await firebase.removeEmailRoleInvite(
+                    session: currentSession,
+                    isAdmin: isAdmin,
+                    emailKey: emailKey
+                )
+                statusMessage = "ڕۆڵی پێشوەختە بۆ «\(emailKey)» لابرا"
                 await refreshFromFirebase()
                 isMutating = false
             } catch {

@@ -115,7 +115,7 @@ struct AuthView: View {
 
                     if showClientIdEditor {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("لە Firebase Console پڕۆژەی gen-lang-client-0763510157 ئەپی iOS بە ناونیشانی com.aistudio.halabjaguide.krdhja زیاد بکە و کۆدی CLIENT_ID لێرە دابنێ:")
+                            Text("لە Firebase Console پڕۆژەی gen-lang-client-0870105360 ئەپی iOS بە ناونیشانی com.aistudio.halabjaguide.krdhja زیاد بکە و کۆدی CLIENT_ID لێرە دابنێ:")
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)

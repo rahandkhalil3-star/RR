@@ -34,12 +34,24 @@ struct AuthSession: Codable {
     }
 
     var isAdmin: Bool {
-        emailVerified && email.lowercased() == FirebaseConfig.adminEmail
+        emailVerified && FirebaseConfig.isBootstrappedAdminEmail(email)
     }
 }
 
 enum FirebaseConfig {
-    static let adminEmail = "rahand.plus1@gmail.com"
+    static let bootstrappedAdminEmails: Set<String> = [
+        "rahand.plus1@gmail.com",
+        "rahandkhalil53@gmail.com"
+    ]
+    static let adminEmail = "rahandkhalil53@gmail.com"
+
+    static func isBootstrappedAdminEmail(_ email: String?) -> Bool {
+        guard let email = email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !email.isEmpty else {
+            return false
+        }
+        return bootstrappedAdminEmails.contains(email)
+    }
 
     static var apiKey: String {
         Bundle.main.object(forInfoDictionaryKey: "FirebaseAPIKey") as? String ?? ""
@@ -57,16 +69,17 @@ enum FirebaseConfig {
         let fromPlist = (Bundle.main.object(forInfoDictionaryKey: "FirebaseIOSClientID") as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !fromPlist.isEmpty { return fromPlist }
-        return (UserDefaults.standard.string(forKey: "halabja_custom_ios_client_id_v1") ?? "")
+        let saved = (UserDefaults.standard.string(forKey: "halabja_custom_ios_client_id_v2") ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        return saved.hasPrefix("1070302002979-") ? saved : ""
     }
 
     static func saveCustomIOSClientId(_ value: String) {
         let normalized = normalizeClientId(value)
         if normalized.isEmpty {
-            UserDefaults.standard.removeObject(forKey: "halabja_custom_ios_client_id_v1")
+            UserDefaults.standard.removeObject(forKey: "halabja_custom_ios_client_id_v2")
         } else {
-            UserDefaults.standard.set(normalized, forKey: "halabja_custom_ios_client_id_v1")
+            UserDefaults.standard.set(normalized, forKey: "halabja_custom_ios_client_id_v2")
         }
     }
 
@@ -114,7 +127,7 @@ final class WebAuthPresentationProvider: NSObject, ASWebAuthenticationPresentati
 @MainActor
 final class FirebaseService {
     static let shared = FirebaseService()
-    private let sessionStorageKey = "halabja_firebase_auth_session_v1"
+    private let sessionStorageKey = "halabja_firebase_auth_session_v2"
     private var activeWebAuthSession: ASWebAuthenticationSession?
     private var pendingAuthContinuation: CheckedContinuation<URL, Error>?
 
@@ -194,13 +207,13 @@ final class FirebaseService {
 
         guard clientId.hasSuffix(".apps.googleusercontent.com"), !clientId.contains("xxxx") else {
             throw FirebaseServiceError.missingConfig(
-                "ئەم کۆدە iOS Client ID ڕاستەقینە نییە. دەبێت وەک 571297799025-....apps.googleusercontent.com بێت (نەک Bundle ID یان 1:571297799025:ios:...)."
+                "ئەم کۆدە iOS Client ID ڕاستەقینە نییە. دەبێت وەک 1070302002979-....apps.googleusercontent.com بێت (نەک Bundle ID یان 1:1070302002979:ios:...)."
             )
         }
 
-        guard clientId.hasPrefix("571297799025-") else {
+        guard clientId.hasPrefix("1070302002979-") else {
             throw FirebaseServiceError.missingConfig(
-                "ئەم کۆدە هی پڕۆژەی gen-lang-client-0763510157 (571297799025) نییە. لە ناو هەمان پڕۆژەدا iOS OAuth Client دروست بکە."
+                "ئەم کۆدە هی پڕۆژەی gen-lang-client-0870105360 (1070302002979) نییە. لە ناو هەمان پڕۆژەدا iOS OAuth Client دروست بکە."
             )
         }
 
@@ -348,17 +361,48 @@ final class FirebaseService {
         do {
             let validSession = try await refreshSessionIfNeeded(session)
             let docUrl = "\(FirebaseConfig.documentsBaseURL)/user_accounts/\(validSession.uid)"
-            let exists = try await documentExists(fullDocUrl: docUrl, token: validSession.idToken)
-            let docPath = "projects/\(FirebaseConfig.projectId)/databases/\(FirebaseConfig.databaseId)/documents/user_accounts/\(validSession.uid)"
+            let existingFields = try await fetchDocumentFields(fullDocUrl: docUrl, token: validSession.idToken)
+            let exists = existingFields != nil
+            let baseDoc = "projects/\(FirebaseConfig.projectId)/databases/\(FirebaseConfig.databaseId)/documents"
+            let docPath = "\(baseDoc)/user_accounts/\(validSession.uid)"
 
-            let safeEmail = String(validSession.email.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+            let safeEmail = String(validSession.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().prefix(200))
             let safeName = String(validSession.displayName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
             let safeProvider = String(validSession.provider.prefix(60)).isEmpty ? "google" : String(validSession.provider.prefix(60))
+
+            var inviteRole: String? = nil
+            var inviteAddedBy = "admin"
+            if validSession.emailVerified && !safeEmail.isEmpty,
+               let encodedKey = safeEmail.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+               let inviteFields = try? await fetchDocumentFields(
+                   fullDocUrl: "\(FirebaseConfig.documentsBaseURL)/email_roles/\(encodedKey)",
+                   token: validSession.idToken
+               ) {
+                let candidate = (stringField(inviteFields, "role") ?? "").uppercased()
+                if candidate == "HELPER" || candidate == "ADMIN" {
+                    inviteRole = candidate
+                    let by = stringField(inviteFields, "addedBy") ?? ""
+                    if !by.isEmpty { inviteAddedBy = by }
+                }
+            }
+
+            let existingRole = (existingFields.flatMap { stringField($0, "role") } ?? "MEMBER").uppercased()
+            let resolvedRole: String
+            if validSession.isAdmin {
+                resolvedRole = "ADMIN"
+            } else if let inviteRole {
+                resolvedRole = inviteRole
+            } else if exists {
+                resolvedRole = existingRole
+            } else {
+                resolvedRole = "MEMBER"
+            }
 
             var fields: [String: Any] = [
                 "email": ["stringValue": safeEmail],
                 "displayName": ["stringValue": safeName],
-                "provider": ["stringValue": safeProvider]
+                "provider": ["stringValue": safeProvider],
+                "role": ["stringValue": resolvedRole]
             ]
 
             var write: [String: Any] = [
@@ -370,26 +414,80 @@ final class FirebaseService {
             ]
 
             if exists {
-                write["updateMask"] = ["fieldPaths": ["email", "displayName", "provider"]]
+                var maskPaths = ["email", "displayName", "provider"]
+                if resolvedRole != existingRole {
+                    maskPaths.append("role")
+                } else {
+                    fields.removeValue(forKey: "role")
+                    write["update"] = ["name": docPath, "fields": fields]
+                }
+                write["updateMask"] = ["fieldPaths": maskPaths]
                 write["updateTransforms"] = [
                     ["fieldPath": "lastLoginAt", "setToServerValue": "REQUEST_TIME"],
                     ["fieldPath": "updatedAt", "setToServerValue": "REQUEST_TIME"]
                 ]
             } else {
-                fields["role"] = ["stringValue": validSession.isAdmin ? "ADMIN" : "MEMBER"]
-                write["update"] = [
-                    "name": docPath,
-                    "fields": fields
-                ]
                 write["updateTransforms"] = [
                     ["fieldPath": "lastLoginAt", "setToServerValue": "REQUEST_TIME"],
                     ["fieldPath": "createdAt", "setToServerValue": "REQUEST_TIME"],
                     ["fieldPath": "updatedAt", "setToServerValue": "REQUEST_TIME"]
                 ]
             }
-            try await commitWrites([write], token: validSession.idToken)
+            var writes: [[String: Any]] = [write]
+
+            if !validSession.isAdmin && !safeEmail.isEmpty {
+                if resolvedRole == "HELPER" {
+                    let helperExists = (try? await documentExists(fullDocUrl: "\(FirebaseConfig.documentsBaseURL)/helpers/\(validSession.uid)", token: validSession.idToken)) ?? false
+                    if !helperExists {
+                        writes.append([
+                            "currentDocument": ["exists": false],
+                            "update": [
+                                "name": "\(baseDoc)/helpers/\(validSession.uid)",
+                                "fields": [
+                                    "email": ["stringValue": safeEmail],
+                                    "addedBy": ["stringValue": inviteAddedBy]
+                                ]
+                            ],
+                            "updateTransforms": [
+                                ["fieldPath": "createdAt", "setToServerValue": "REQUEST_TIME"]
+                            ]
+                        ])
+                    }
+                } else if resolvedRole == "ADMIN" {
+                    let adminExists = (try? await documentExists(fullDocUrl: "\(FirebaseConfig.documentsBaseURL)/admins/\(validSession.uid)", token: validSession.idToken)) ?? false
+                    if !adminExists {
+                        writes.append([
+                            "currentDocument": ["exists": false],
+                            "update": [
+                                "name": "\(baseDoc)/admins/\(validSession.uid)",
+                                "fields": [
+                                    "email": ["stringValue": safeEmail],
+                                    "addedBy": ["stringValue": inviteAddedBy]
+                                ]
+                            ],
+                            "updateTransforms": [
+                                ["fieldPath": "createdAt", "setToServerValue": "REQUEST_TIME"]
+                            ]
+                        ])
+                    }
+                }
+            }
+            try await commitWrites(writes, token: validSession.idToken)
         } catch {
             // Non-blocking sync for login directory
+        }
+    }
+
+    func checkIsPromotedAdmin(session: AuthSession) async -> Bool {
+        if session.isAdmin { return false }
+        do {
+            let validSession = try await refreshSessionIfNeeded(session)
+            return try await documentExists(
+                fullDocUrl: "\(FirebaseConfig.documentsBaseURL)/admins/\(validSession.uid)",
+                token: validSession.idToken
+            )
+        } catch {
+            return false
         }
     }
 
@@ -406,9 +504,9 @@ final class FirebaseService {
         }
     }
 
-    func fetchUserAccounts(session: AuthSession) async throws -> [UserAccountRecord] {
+    func fetchUserAccounts(session: AuthSession, isAdmin: Bool) async throws -> [UserAccountRecord] {
         let validSession = try await refreshSessionIfNeeded(session)
-        guard validSession.isAdmin else { return [] }
+        guard isAdmin || validSession.isAdmin else { return [] }
         let urlString = "\(FirebaseConfig.documentsBaseURL):runQuery"
         guard let url = URL(string: urlString) else { return [] }
 
@@ -460,25 +558,64 @@ final class FirebaseService {
         }
     }
 
-    func setUserHelperRole(session: AuthSession, targetUid: String, targetEmail: String, makeHelper: Bool) async throws {
+    func fetchEmailRoleInvites(session: AuthSession, isAdmin: Bool) async throws -> [EmailRoleInvite] {
         let validSession = try await refreshSessionIfNeeded(session)
-        guard validSession.isAdmin else {
-            throw FirebaseServiceError.authFailed("تەنها \(FirebaseConfig.adminEmail) دەتوانێت ڕۆڵ بگۆڕێت.")
+        guard isAdmin || validSession.isAdmin else { return [] }
+        let urlString = "\(FirebaseConfig.documentsBaseURL):runQuery"
+        guard let url = URL(string: urlString) else { return [] }
+
+        let queryObj: [String: Any] = [
+            "from": [["collectionId": "email_roles"]]
+        ]
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(validSession.idToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["structuredQuery": queryObj])
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
         }
-        guard targetEmail.lowercased() != FirebaseConfig.adminEmail else {
+        return rows.compactMap { row -> EmailRoleInvite? in
+            guard let doc = row["document"] as? [String: Any],
+                  let name = doc["name"] as? String,
+                  let fields = doc["fields"] as? [String: Any] else {
+                return nil
+            }
+            let key = name.split(separator: "/").last.map(String.init) ?? ""
+            let email = stringField(fields, "email") ?? key
+            guard !email.isEmpty else { return nil }
+            return EmailRoleInvite(
+                email: email,
+                role: StaffRole(firestoreValue: stringField(fields, "role")),
+                addedBy: stringField(fields, "addedBy") ?? ""
+            )
+        }.sorted { $0.email < $1.email }
+    }
+
+    func setUserRole(session: AuthSession, isAdmin: Bool, targetUid: String, targetEmail: String, newRole: StaffRole) async throws {
+        let validSession = try await refreshSessionIfNeeded(session)
+        guard isAdmin || validSession.isAdmin else {
+            throw FirebaseServiceError.authFailed("تەنها ئەدمین دەتوانێت ڕۆڵ بگۆڕێت.")
+        }
+        let normalizedEmail = targetEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !FirebaseConfig.isBootstrappedAdminEmail(normalizedEmail) else {
             throw FirebaseServiceError.authFailed("ناکرێت ڕۆڵی ئەدمینی سەرەکی بگۆڕدرێت.")
         }
 
         let baseDoc = "projects/\(FirebaseConfig.projectId)/databases/\(FirebaseConfig.databaseId)/documents"
         let accountPath = "\(baseDoc)/user_accounts/\(targetUid)"
         let helperPath = "\(baseDoc)/helpers/\(targetUid)"
+        let adminPath = "\(baseDoc)/admins/\(targetUid)"
 
         let roleWrite: [String: Any] = [
             "currentDocument": ["exists": true],
             "update": [
                 "name": accountPath,
                 "fields": [
-                    "role": ["stringValue": makeHelper ? "HELPER" : "MEMBER"]
+                    "role": ["stringValue": newRole.rawValue]
                 ]
             ],
             "updateMask": ["fieldPaths": ["role"]],
@@ -487,12 +624,15 @@ final class FirebaseService {
             ]
         ]
 
-        let helperWrite: [String: Any]
-        if makeHelper {
-            let safeEmail = targetEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "helper@halabja.app"
-                : String(targetEmail.prefix(200))
-            helperWrite = [
+        let safeEmail = normalizedEmail.isEmpty ? "staff@halabja.app" : String(normalizedEmail.prefix(200))
+        var writes: [[String: Any]] = [roleWrite]
+
+        switch newRole {
+        case .member:
+            writes.append(["delete": helperPath])
+            writes.append(["delete": adminPath])
+        case .helper:
+            writes.append([
                 "update": [
                     "name": helperPath,
                     "fields": [
@@ -503,12 +643,103 @@ final class FirebaseService {
                 "updateTransforms": [
                     ["fieldPath": "createdAt", "setToServerValue": "REQUEST_TIME"]
                 ]
-            ]
-        } else {
-            helperWrite = ["delete": helperPath]
+            ])
+            writes.append(["delete": adminPath])
+        case .admin:
+            writes.append([
+                "update": [
+                    "name": adminPath,
+                    "fields": [
+                        "email": ["stringValue": safeEmail],
+                        "addedBy": ["stringValue": validSession.uid]
+                    ]
+                ],
+                "updateTransforms": [
+                    ["fieldPath": "createdAt", "setToServerValue": "REQUEST_TIME"]
+                ]
+            ])
+            writes.append(["delete": helperPath])
         }
 
-        try await commitWrites([roleWrite, helperWrite], token: validSession.idToken)
+        if normalizedEmail.count >= 3 {
+            writes.append(["delete": "\(baseDoc)/email_roles/\(normalizedEmail)"])
+        }
+        try await commitWrites(writes, token: validSession.idToken)
+    }
+
+    func assignRoleByEmail(session: AuthSession, isAdmin: Bool, rawEmail: String, role: StaffRole) async throws {
+        let validSession = try await refreshSessionIfNeeded(session)
+        guard isAdmin || validSession.isAdmin else {
+            throw FirebaseServiceError.authFailed("تەنها ئەدمین دەتوانێت ڕۆڵ بدات.")
+        }
+        let email = rawEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard email.count >= 5 && email.count <= 200 && email.contains("@") && email.contains(".") else {
+            throw FirebaseServiceError.firestoreFailed("تکایە ناونیشانی جیمەیڵێکی دروست بنووسە.")
+        }
+        guard !FirebaseConfig.isBootstrappedAdminEmail(email) else {
+            throw FirebaseServiceError.firestoreFailed("ئەم جیمەیڵە پێشتر ئەدمینی سەرەکییە.")
+        }
+
+        let accounts = (try? await fetchUserAccounts(session: validSession, isAdmin: true)) ?? []
+        if let matched = accounts.first(where: { $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == email }) {
+            try await setUserRole(session: validSession, isAdmin: true, targetUid: matched.uid, targetEmail: email, newRole: role)
+            return
+        }
+
+        let baseDoc = "projects/\(FirebaseConfig.projectId)/databases/\(FirebaseConfig.databaseId)/documents"
+        let invitePath = "\(baseDoc)/email_roles/\(email)"
+        if role == .member {
+            try await commitWrites([["delete": invitePath]], token: validSession.idToken)
+            return
+        }
+
+        let encoded = email.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? email
+        let exists = (try? await documentExists(fullDocUrl: "\(FirebaseConfig.documentsBaseURL)/email_roles/\(encoded)", token: validSession.idToken)) ?? false
+        var write: [String: Any] = [
+            "currentDocument": ["exists": exists],
+            "update": [
+                "name": invitePath,
+                "fields": [
+                    "email": ["stringValue": email],
+                    "role": ["stringValue": role.rawValue],
+                    "addedBy": ["stringValue": validSession.uid]
+                ]
+            ]
+        ]
+        if exists {
+            write["updateMask"] = ["fieldPaths": ["role", "addedBy"]]
+            write["updateTransforms"] = [
+                ["fieldPath": "updatedAt", "setToServerValue": "REQUEST_TIME"]
+            ]
+        } else {
+            write["updateTransforms"] = [
+                ["fieldPath": "createdAt", "setToServerValue": "REQUEST_TIME"],
+                ["fieldPath": "updatedAt", "setToServerValue": "REQUEST_TIME"]
+            ]
+        }
+        try await commitWrites([write], token: validSession.idToken)
+    }
+
+    func removeEmailRoleInvite(session: AuthSession, isAdmin: Bool, emailKey: String) async throws {
+        let validSession = try await refreshSessionIfNeeded(session)
+        guard isAdmin || validSession.isAdmin else { return }
+        let clean = emailKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let baseDoc = "projects/\(FirebaseConfig.projectId)/databases/\(FirebaseConfig.databaseId)/documents"
+        try await commitWrites([["delete": "\(baseDoc)/email_roles/\(clean)"]], token: validSession.idToken)
+    }
+
+    private func fetchDocumentFields(fullDocUrl: String, token: String) async throws -> [String: Any]? {
+        guard let url = URL(string: fullDocUrl) else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let fields = json["fields"] as? [String: Any] else {
+            return nil
+        }
+        return fields
     }
 
     // MARK: - Places & Regions CRUD

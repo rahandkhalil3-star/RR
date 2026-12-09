@@ -173,7 +173,7 @@ struct EditableRegion: Identifiable, Hashable {
     }
 }
 
-enum StaffRole: String, Codable {
+enum StaffRole: String, Codable, CaseIterable {
     case admin = "ADMIN"
     case helper = "HELPER"
     case member = "MEMBER"
@@ -181,7 +181,7 @@ enum StaffRole: String, Codable {
     var labelKu: String {
         switch self {
         case .admin: return "ئەدمین"
-        case .helper: return "هێڵپەر"
+        case .helper: return "دەستکاریکەر (هێڵپەر)"
         case .member: return "مێمبەر"
         }
     }
@@ -204,6 +204,14 @@ struct UserAccountRecord: Identifiable {
     let lastLoginAt: Date?
 
     var id: String { uid }
+}
+
+struct EmailRoleInvite: Identifiable {
+    let email: String
+    let role: StaffRole
+    let addedBy: String
+
+    var id: String { email }
 }
 
 struct HalabjaLocationPreset: Identifiable {
